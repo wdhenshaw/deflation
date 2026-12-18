@@ -1,0 +1,2 @@
+% sq_o4CbcAlpha5GammaLift: -nd=2 -N=20 -numDeflate=4 -order=4 -bcApproach=cbc -alpha=5 -lift=gamma -gammaDelta=0.2 -methods=devdLift
+devdLift  its=395 errRef=4.403e-09 cErr=6.106e-15

@@ -1,0 +1,6 @@
+% o4CbcGZeroFBoundary: -N=20 -numDeflate=4 -order=4 -bcApproach=cbc -problem=gZeroFBoundary -methods=none,devd,devdLeft,devdLift,elim
+none      its=3221 errRef=9.766e-10 cErr=NaN
+devd      its=2150 errRef=9.740e-10 cErr=1.074e-03
+devdLeft  its=107 errRef=2.901e-11 cErr=2.998e-14
+devdLift  its=107 errRef=2.901e-11 cErr=2.998e-14
+elim      its=107 errRef=2.901e-11 cErr=2.998e-14

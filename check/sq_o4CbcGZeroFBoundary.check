@@ -1,0 +1,4 @@
+% sq_o4CbcGZeroFBoundary: -nd=2 -N=20 -numDeflate=4 -order=4 -bcApproach=cbc -problem=gZeroFBoundary -methods=devd,devdLeft,devdLift
+devd      its=2101 errRef=2.255e-09 cErr=1.499e-03
+devdLeft  its=569 errRef=5.795e-10 cErr=1.694e-14
+devdLift  its=569 errRef=5.795e-10 cErr=1.810e-14

@@ -1,0 +1,3 @@
+% o4ExtrapAlpha5AgmresPoissonLift: -N=100 -numDeflate=6 -order=4 -bcApproach=extrap -alpha=5 -lift=poisson -solver=gmres -methods=agmres,agmresLift
+agmres    its=83 errRef=1.645e-09 cErr=NaN
+agmresLift its=32 errRef=2.934e-09 cErr=NaN

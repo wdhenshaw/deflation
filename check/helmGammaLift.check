@@ -1,0 +1,8 @@
+% helmGammaLift: gammaLiftHelmholtz -nd=1 -N=100 -order=4 -bcApproach=extrap -omega=30 -deltas=[0.25 0.6]
+zero_lift its=0 errRef=9.553e-01 cErr=1.904e+00
+direct    its=0 errRef=6.421e+01 cErr=1.504e-02
+gmres_20_its its=20 errRef=1.294e+01 cErr=9.138e-03
+direct    its=0 errRef=3.501e+01 cErr=1.363e-03
+gmres_20_its its=20 errRef=4.716e+00 cErr=7.681e-03
+drop_2,_direct its=0 errRef=3.531e+01 cErr=1.368e-03
+drop_2,_gmres_20 its=20 errRef=1.271e+01 cErr=3.042e-03

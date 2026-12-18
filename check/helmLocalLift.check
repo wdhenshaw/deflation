@@ -1,0 +1,12 @@
+% helmLocalLift: localLiftHelmholtz -nd=1 -N=100 -order=4 -bcApproach=extrap -omega=30 -problem=oneSide -sides=left -widths=[0.25 0.5]
+zero_lift its=0 errRef=1.000e+00 cErr=1.247e-01
+global_gamma its=0 errRef=1.778e+00 cErr=6.492e-04
+loc_gamma its=0 errRef=1.000e+00 cErr=5.044e-04
+loc_gamma_cut its=0 errRef=1.000e+00 cErr=1.759e-03
+loc_helm  its=0 errRef=1.000e+00 cErr=1.530e-06
+loc_helm_cut its=0 errRef=1.000e+00 cErr=2.108e-03
+global_gamma its=0 errRef=1.505e+01 cErr=2.468e-03
+loc_gamma its=0 errRef=1.000e+00 cErr=9.734e-05
+loc_gamma_cut its=0 errRef=1.000e+00 cErr=9.748e-05
+loc_helm  its=0 errRef=1.220e+00 cErr=5.455e-06
+loc_helm_cut its=0 errRef=1.220e+00 cErr=5.121e-06

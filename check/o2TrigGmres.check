@@ -1,0 +1,7 @@
+% o2TrigGmres: -N=100 -numDeflate=6 -solver=gmres -methods=none,devd,devdLeft,devdLift,elim,agmres
+none      its=100 errRef=1.137e-13 cErr=NaN
+devd      its=100 errRef=4.549e-13 cErr=5.630e-01
+devdLeft  its=74 errRef=5.360e-10 cErr=1.276e-13
+devdLift  its=74 errRef=5.337e-10 cErr=1.482e-13
+elim      its=74 errRef=5.662e-10 cErr=1.482e-13
+agmres    its=74 errRef=5.968e-10 cErr=NaN

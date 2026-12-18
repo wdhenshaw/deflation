@@ -1,0 +1,3 @@
+% o2GaussianCoarseIt: -N=20 -numDeflate=4 -problem=gaussian -eigType=coarse -methods=devdLeft,devdIt
+devdLeft  its=1616 errRef=2.912e-04 cErr=1.033e-04
+devdIt    its=73 errRef=2.768e-04 cErr=7.452e-05

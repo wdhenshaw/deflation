@@ -1,0 +1,3 @@
+% sq_o4ExtrapTrig: -nd=2 -N=20 -numDeflate=4 -order=4 -bcApproach=extrap -methods=devdLeft,devdLift -maxIt=2500
+devdLeft  its=482 errRef=2.395e-08 cErr=1.082e-14
+devdLift  its=2040 errRef=1.020e-07 cErr=3.601e-02

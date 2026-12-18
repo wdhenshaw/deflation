@@ -1,0 +1,2 @@
+% o4ExtrapAlpha20Shift: -N=20 -numDeflate=4 -order=4 -bcApproach=extrap -alpha=20 -lift=poisson -liftShift=200 -methods=devdLift
+devdLift  its=51 errRef=4.991e-10 cErr=1.317e-04

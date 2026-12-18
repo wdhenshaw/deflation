@@ -1,0 +1,4 @@
+% o4Cbc1Trig: -N=20 -numDeflate=4 -order=4 -bcApproach=cbc1 -methods=devdLeft,devdLift,devdLiftIt
+devdLeft  its=112 errRef=3.258e-10 cErr=8.382e-15
+devdLift  its=2115 errRef=1.079e-08 cErr=8.834e-03
+devdLiftIt its=112 errRef=1.491e-02 cErr=8.834e-03

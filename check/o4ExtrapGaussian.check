@@ -1,0 +1,5 @@
+% o4ExtrapGaussian: -N=20 -numDeflate=4 -order=4 -bcApproach=extrap -problem=gaussian -methods=devd,devdIt,devdLeft,devdLift
+devd      its=1767 errRef=3.541e-12 cErr=1.613e-06
+devdIt    its=91 errRef=3.344e-06 cErr=1.613e-06
+devdLeft  its=91 errRef=1.106e-13 cErr=7.633e-17
+devdLift  its=1767 errRef=3.541e-12 cErr=1.613e-06

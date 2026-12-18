@@ -1,0 +1,8 @@
+% o2TrigJacobi: -N=20 -numDeflate=4 -methods=none,devd,devdIt,devdFlux,devdLeft,devdLift,elim -maxIt=2500
+none      its=2202 errRef=8.476e-09 cErr=NaN
+devd      its=2227 errRef=8.494e-09 cErr=5.619e-01
+devdIt    its=94 errRef=9.726e-01 cErr=5.619e-01
+devdFlux  its=1694 errRef=8.456e-09 cErr=2.008e-02
+devdLeft  its=94 errRef=2.258e-10 cErr=6.328e-15
+devdLift  its=94 errRef=2.258e-10 cErr=5.163e-15
+elim      its=93 errRef=2.806e-10 cErr=5.163e-15

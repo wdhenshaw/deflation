@@ -1,0 +1,4 @@
+% o2TrigCoarseDeflateOp: -N=20 -numDeflate=4 -eigType=coarse -deflateOp=1 -methods=devd,devdLeft,devdLift
+devd      its=2229 errRef=8.448e-09 cErr=5.682e-01
+devdLeft  its=1695 errRef=8.468e-09 cErr=5.136e-02
+devdLift  its=1567 errRef=8.499e-09 cErr=2.184e-02

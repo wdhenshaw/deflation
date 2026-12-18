@@ -1,0 +1,6 @@
+% sq_o2TrigJacobi: -nd=2 -N=20 -numDeflate=4 -order=2 -methods=none,devd,devdLeft,devdLift,elim -maxIt=2500
+none      its=2048 errRef=1.457e-08 cErr=NaN
+devd      its=2034 errRef=1.464e-08 cErr=1.396e-01
+devdLeft  its=436 errRef=3.646e-09 cErr=6.897e-15
+devdLift  its=436 errRef=3.646e-09 cErr=7.494e-15
+elim      its=436 errRef=3.646e-09 cErr=7.494e-15

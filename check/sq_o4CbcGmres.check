@@ -1,0 +1,6 @@
+% sq_o4CbcGmres: -nd=2 -N=40 -numDeflate=10 -order=4 -bcApproach=cbc -solver=gmres -methods=none,devdLeft,devdLift,agmres,agmresLift
+none      its=146 errRef=6.862e-09 cErr=NaN
+devdLeft  its=89 errRef=4.478e-09 cErr=2.070e-13
+devdLift  its=89 errRef=4.466e-09 cErr=1.764e-13
+agmres    its=89 errRef=4.592e-09 cErr=NaN
+agmresLift its=89 errRef=4.589e-09 cErr=NaN

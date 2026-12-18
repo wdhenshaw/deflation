@@ -1,0 +1,3 @@
+% o4ExtrapTrigCompatible1: -N=20 -numDeflate=4 -order=4 -bcApproach=extrap -lift=compatible1 -methods=devdLift,devdLiftIt
+devdLift  its=984 errRef=2.223e-08 cErr=8.851e-05
+devdLiftIt its=81 errRef=1.488e-04 cErr=8.851e-05

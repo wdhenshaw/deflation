@@ -1,0 +1,4 @@
+% o4ExtrapAlpha5PoissonLiftIt: -N=20 -numDeflate=4 -order=4 -bcApproach=extrap -alpha=5 -lift=poisson -methods=devdIt,devdLift,devdLiftIt
+devdIt    its=100 errRef=5.008e-01 cErr=1.610e-01
+devdLift  its=306 errRef=6.372e-09 cErr=6.257e-04
+devdLiftIt its=65 errRef=9.158e-04 cErr=6.257e-04

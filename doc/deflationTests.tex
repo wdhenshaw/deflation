@@ -1,0 +1,1659 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{algorithm,algpseudocode}
+\usepackage[colorlinks=true,linkcolor=blue]{hyperref}
+
+\newcommand{\xv}{\mathbf{x}}
+\newcommand{\bv}{\mathbf{b}}
+\newcommand{\vv}{\mathbf{v}}
+\newcommand{\Dc}{\mathcal{D}}
+\newcommand{\Uv}{\mathbf{U}}
+\newcommand{\fv}{\mathbf{f}}
+\newcommand{\Gv}{\mathbf{G}}
+\newcommand{\psiv}{\boldsymbol{\psi}}
+\newcommand{\Rv}{\mathbf{R}}
+\newcommand{\wv}{\mathbf{w}}
+\newcommand{\yv}{\mathbf{y}}
+
+\title{A MATLAB Testbed for Deflation with Inhomogeneous Boundary Conditions\\[4pt] \large Background, testbed and results (updated Dec 18, 2026)}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+% ==========================================================================================
+\part{Background}
+% ==========================================================================================
+
+% ------------------------------------------------------------------------------------------
+\section{Introduction}\label{sec:intro}
+
+The WaveHoltz method~\cite{WaveHoltz2020} solves the Helmholtz equation by time-filtering solutions of the wave equation.
+It turns the indefinite Helmholtz problem into a fixed-point iteration (or a definite, or nearly definite, linear system that is solved by a Krylov method).
+For energy-conserving boundary conditions (Dirichlet or Neumann) the iteration converges slowly at high frequency, because there are always eigenvalues
+close to the driving frequency~$\omega$. Eigenvector \textsl{deflation} accelerates the method by removing the components along the eigenvectors
+whose eigenvalues are nearest $\omega$~\cite{DeflationArXiv2026,OverHoltz2026}; the eigenvectors can be computed efficiently with EigenWave~\cite{EigenWave2026}.
+
+Deflation comes in two forms (Section~\ref{sec:deflation}). \textsl{Direct eigenvector deflation} (DEVD) removes the components of the forcing along the
+deflation vectors, iterates, and adds the components of the solution back at the end. \textsl{Augmented Krylov} methods (augmented GMRES and its relatives)
+add the vectors to the Krylov space. DEVD is cheap per iteration, but it assumes homogeneous boundary conditions: the eigenvectors vanish on the boundary,
+and the deflation coefficients are computed from the forcing alone. With \textsl{inhomogeneous} boundary data (a Dirichlet condition $u=g$, or, with
+compatibility boundary conditions, a forcing that does not vanish at the boundary) the coefficients are wrong and DEVD fails
+(Section~\ref{sec:inhomogeneousIssues}). On overset grids there is a second difficulty: the discrete operator is not symmetric, so its right
+eigenvectors are not orthogonal and the left eigenvectors, which would give exact coefficients, are not available.
+
+This document describes a small MATLAB testbed (\texttt{research/deflation}) built to study these issues, the fixes we have tried (Section~\ref{sec:fixes}),
+and the results. The testbed replaces WaveHoltz by damped Jacobi on a definite model problem (Poisson or modified Helmholtz); the structure of the iteration,
+the role of the slow modes, and the way the boundary conditions enter are the same (Section~\ref{sec:waveholtzBrief}). The results and recommended approaches are
+summarized in Section~\ref{sec:recommendations}.
+
+\paragraph{History.} The testbed was started on Dec 17, 2026, following notes in the cgWave documentation (cgwhDoc, Section 6.6). It was developed in phases:
+1D order 2; 1D order 4 with different ghost-point treatments; the 2D unit square; then a sequence of lifts (compatible, Poisson, $\gamma$, local) and the
+Helmholtz lift tests. The results are organized by topic in Part~\ref{part:testbed}.
+
+% ------------------------------------------------------------------------------------------
+\section{The equations}\label{sec:equations}
+
+\subsection{Model problems}
+The testbed solves
+\begin{align}
+   \Delta u - \sigma u = f, \quad \xv\in\Omega, \qquad u = g, \quad \xv\in\partial\Omega,
+   \label{eq:modelProblem}
+\end{align}
+on $\Omega=[0,1]$ or the unit square, with
+\begin{itemize}
+  \item $\sigma=0$: Poisson's equation;
+  \item $\sigma=\alpha^2>0$: the (definite) modified Helmholtz equation (option \texttt{-alpha});
+  \item $\sigma=-\omega^2<0$: the Helmholtz equation $\Delta u+\omega^2u=f$ (option \texttt{-omega}); this is indefinite and is used only with direct solves
+    (Section~\ref{sec:gammaIndefinite}).
+\end{itemize}
+In the code $\sigma=\alpha^2-\omega^2$.
+
+\subsection{Eigenfunction expansions and the boundary term}\label{sec:eigenExpansions}
+Let $\phi_m$, $m=1,2,\dots$, be the Dirichlet eigenfunctions of the Laplacian,
+\begin{align}
+   \Delta\phi_m=-\lambda_m^2\phi_m \quad\text{in }\Omega, \qquad \phi_m=0 \quad\text{on }\partial\Omega, \qquad (\phi_m,\phi_n)=\delta_{mn},
+\end{align}
+with $0<\lambda_1\le\lambda_2\le\dots$ and $(u,v)=\int_\Omega uv\,d\xv$. The $\phi_m$ form a complete orthonormal set in $L^2(\Omega)$, so any $u\in L^2(\Omega)$ has the
+expansion
+\begin{align}
+   u = \sum_{m=1}^\infty c_m\,\phi_m, \qquad c_m=(u,\phi_m),
+   \label{eq:eigenExpansion}
+\end{align}
+converging in $L^2$. In 1D on $[0,1]$, $\phi_m=\sqrt2\sin(m\pi x)$ and $\lambda_m=m\pi$.
+The coefficients follow from Green's identity: for any smooth $v$,
+\begin{align}
+   (\Delta v,\phi_m) - (v,\Delta\phi_m) = \oint_{\partial\Omega}\Big(\phi_m\,\partial_nv - v\,\partial_n\phi_m\Big)\,ds = -\oint_{\partial\Omega} v\,\partial_n\phi_m\,ds,
+\end{align}
+since $\phi_m=0$ on the boundary, so that
+\begin{align}
+   (v,\phi_m) = -\frac{1}{\lambda_m^2}\Big[(\Delta v,\phi_m) + \oint_{\partial\Omega} v\,\partial_n\phi_m\,ds\Big] .
+   \label{eq:greenCoefficient}
+\end{align}
+
+\paragraph{Homogeneous boundary conditions ($g=0$).} Taking the inner product of $\Delta u-\sigma u=f$ with $\phi_m$, and using $(\Delta u,\phi_m)=-\lambda_m^2(u,\phi_m)$
+(there is no boundary term since $u=0$), gives
+\begin{align}
+   c_m = (u,\phi_m) = -\frac{(f,\phi_m)}{\lambda_m^2+\sigma} .
+\end{align}
+The coefficients are determined by the forcing alone; each eigenfunction responds independently, with amplification $1/(\lambda_m^2+\sigma)$
+(for Helmholtz, $\sigma=-\omega^2$, the amplification $1/(\lambda_m^2-\omega^2)$ is large for the modes near resonance). This is what direct deflation uses.
+
+\paragraph{Inhomogeneous boundary conditions.} With $u=g$ on the boundary, \eqref{eq:greenCoefficient} with $v=u$ and $\Delta u=f+\sigma u$ gives
+\begin{align}
+   c_m = (u,\phi_m) = -\frac{(f,\phi_m) + \oint_{\partial\Omega} g\,\partial_n\phi_m\,ds}{\lambda_m^2+\sigma} .
+   \label{eq:poissonCoefficient}
+\end{align}
+The boundary term is what goes wrong in deflation: coefficients computed from $(f,\phi_m)$ alone miss it. The expansion $\sum_mc_m\phi_m$ still converges to $u$ in $L^2$,
+but each partial sum vanishes on the boundary while $u=g\ne0$, so the convergence is not uniform near the boundary.
+
+\paragraph{How fast the coefficients decay.} Applying \eqref{eq:greenCoefficient} repeatedly, to $u$, $\Delta u$, $\Delta^2u$, \dots, gives the asymptotic expansion
+\begin{align}
+   c_m = -\frac{1}{\lambda_m^2}\oint_{\partial\Omega} u\,\partial_n\phi_m\,ds + \frac{1}{\lambda_m^4}\oint_{\partial\Omega}\Delta u\,\partial_n\phi_m\,ds
+         - \frac{1}{\lambda_m^6}\oint_{\partial\Omega}\Delta^2 u\,\partial_n\phi_m\,ds + \dots ,
+   \label{eq:coefficientDecay}
+\end{align}
+with $\partial_n\phi_m=O(\lambda_m)$. The decay of the coefficients is therefore set by the boundary values of $u$, $\Delta u$, $\Delta^2u$, \dots, and these are exactly the
+Dirichlet and compatibility data of Section~\ref{sec:compatibility}: $u=g$, $\Delta u=f+\sigma g$, $\Delta^2u=\Delta f+\sigma f+\sigma^2g$.
+\begin{itemize}
+  \item If $g\ne0$, then $c_m=O(\lambda_m^{-1})$: slow decay, as for the Fourier sine series of a function that does not vanish at the ends.
+    For example, in 1D with $\sigma=0$, $f=0$ and $u=g=1$, $c_m=2\sqrt2/(m\pi)$ for odd $m$ and $0$ for even $m$, the sine series $1=\sum_{m\ \rm odd}\frac{4}{m\pi}\sin(m\pi x)$.
+  \item If $g=0$ but $f\ne0$ on the boundary, then $c_m=O(\lambda_m^{-3})$; if also $f=0$ but $\Delta f\ne0$ on the boundary, $c_m=O(\lambda_m^{-5})$; and so on.
+\end{itemize}
+The same data appear in the CBC rows of the discretization (Section~\ref{sec:discretization}), which is why, with CBCs, the boundary rows carry data even when $g=0$.
+
+\paragraph{Lifting.} A standard way to deal with inhomogeneous boundary data, used for example with eigenfunction expansions and in finite element methods,
+is to \textsl{lift} the data into the domain. A lift (or extension) of the boundary data is \textsl{any} function $u_g$ defined in $\Omega$ that takes the
+boundary values,
+\begin{align}
+   u_g = g \quad\text{on }\partial\Omega ;
+\end{align}
+it need not satisfy the differential equation. Writing the solution as
+\begin{align}
+   u = u_g + \tilde u ,
+\end{align}
+the remainder $\tilde u$ satisfies a problem with \textsl{homogeneous} boundary conditions and a modified forcing,
+\begin{align}
+   \Delta\tilde u-\sigma\tilde u=\tilde f \quad\text{in }\Omega, \qquad \tilde u=0 \quad\text{on }\partial\Omega, \qquad \tilde f=f-(\Delta-\sigma)u_g .
+\end{align}
+All the boundary data have been moved into $u_g$ and the forcing $\tilde f$. The remainder can then be expanded in the eigenfunctions as in the homogeneous case,
+with coefficients computed from the forcing alone,
+\begin{align}
+   (\tilde u,\phi_m)=-\frac{(\tilde f,\phi_m)}{\lambda_m^2+\sigma}, \qquad u = u_g + \sum_m(\tilde u,\phi_m)\,\phi_m ,
+\end{align}
+and the solution is recovered by adding the lift back.
+\begin{itemize}
+  \item \textbf{Examples.} In 1D on $[0,1]$ the simplest lift is the linear interpolant $u_g(x)=g(0)(1-x)+g(1)x$. Other choices are a smooth extension of $g$
+    into a layer next to the boundary (zero elsewhere), or the harmonic extension ($\Delta u_g=0$, $u_g=g$). If $u_g$ happens to be the solution, then $\tilde u=0$.
+  \item \textbf{The lift is not unique}, and the choice matters only through $\tilde f$. A good lift is cheap to compute and makes $\tilde f$ smooth;
+    by~\eqref{eq:coefficientDecay} the remainder's coefficients decay faster when, in addition, $\tilde f$ (and $\Delta\tilde f$) vanish on the boundary,
+    that is, when $u_g$ also satisfies the compatibility conditions, $\Delta u_g = f+\sigma g$ (and $\Delta^2u_g=\Delta f+\sigma f+\sigma^2g$) on $\partial\Omega$.
+    For example, the linear interpolant in 1D gives $\tilde f=f-\sigma u_g$, which is generally not zero at the ends.
+  \item \textbf{In the discrete setting} the lift is a grid function $U_g$ that satisfies all the boundary and ghost rows with their data (the Dirichlet values and,
+    with CBCs, the compatibility data). The simplest is the zero-interior lift described next; the lifts used in the testbed are described in Section~\ref{sec:liftsTheory}.
+\end{itemize}
+
+\paragraph{The zero-interior lift.} The simplest discrete lift is zero at every interior point; only its boundary and ghost values are non-zero:
+\begin{itemize}
+  \item at the boundary points, $U_g=g$;
+  \item at the ghost points, the values that satisfy the ghost rows with their data, given the zero interior values and the boundary values $g$.
+    For example, at order 2 in 1D the ghost point at $x_{-1}$ is given by the extrapolation row $U_{-1}-3U_0+3U_1-U_2=0$, so $U_{g,-1}=3g(0)$. With CBCs at order 4 the
+    two ghost values at each boundary point solve the CBC1 and CBC2 rows, $\Delta_{4h}U_g=f+\sigma g$ and $(D_+D_-)^2U_g=\Delta f+\sigma f+\sigma^2g$, with the interior values set to zero.
+\end{itemize}
+In matrix form (Section~\ref{sec:discretization}), $U_{g,I}=0$ and $U_{g,B}=A_{BB}^{-1}\Gv$: it is what one obtains by applying the boundary conditions, with the true data,
+to a grid function that is zero in the interior (the $\text{BC}(0)$ of cgwh), so it costs only one boundary-condition application. The remainder forcing is
+$\tilde{\fv}=\fv_I-A_{IB}U_{g,B}$, which differs from $\fv$ only in the interior rows whose stencils reach the boundary or ghost points. At order 2 in 1D, for example,
+\begin{align}
+   \tilde f_1 = f_1-\frac{g(0)}{h^2}, \qquad \tilde f_j=f_j \quad (2\le j\le N-2), \qquad \tilde f_{N-1}=f_{N-1}-\frac{g(1)}{h^2},
+\end{align}
+the familiar step of moving the known boundary values to the right-hand side. Eliminating the boundary and ghost points gives the same forcing
+(Appendix~\ref{sec:eliminate}). The zero-interior lift satisfies the boundary rows exactly and is essentially free, but its $\tilde f$ is not smooth: it has a spike of size
+$O(g/h^2)$ in the rows next to the boundary. That is harmless when the discrete operator is symmetric (the deflation coefficients are then exact), but not when it is
+non-symmetric and only right eigenvectors are available (Section~\ref{sec:inhomogeneousIssues}).
+
+\paragraph{What matters for deflation.} Deflation needs only the coefficients of a few modes (the slow ones), not the convergence of the series, so the slow decay
+caused by $g\ne0$ is not itself the problem; the problem is computing the coefficients from $(f,\phi_m)$ alone, which leaves out the boundary term.
+In the discrete setting the same holds, with the boundary term replaced by the contribution of the boundary-row data $\Gv$ (Section~\ref{sec:discreteEigen}).
+When the discrete operator is not symmetric, the coefficients must be computed with left eigenvectors, and using right eigenvectors instead is least accurate
+for forcing near the boundary; the faster decay obtained with a compatible lift then also makes the remainder less sensitive to this error (Section~\ref{sec:inhomogeneousIssues}).
+
+\subsection{Compatibility conditions}\label{sec:compatibility}
+Applying the equation on the boundary, where $u=g$, gives compatibility conditions that are used to determine ghost values at fourth order
+(compatibility boundary conditions, CBCs):
+\begin{align}
+   \text{CBC1: } \Delta u = f + \sigma g, \qquad \text{CBC2: } \Delta^2u = \Delta f + \sigma\Delta u = \Delta f + \sigma f + \sigma^2 g, \qquad \xv\in\partial\Omega .
+   \label{eq:cbcData}
+\end{align}
+The CBCs involve $f$ and its derivatives as well as $g$: the boundary conditions carry data even when $g=0$, unless $f$ (and $\Delta f$) vanish at the boundary.
+
+\subsection{WaveHoltz in brief}\label{sec:waveholtzBrief}
+For $\Delta u+\omega^2u=f$ the time-harmonic solution $w=u(\xv)\cos(\omega t)$ satisfies $w_{tt}=\Delta w-f\cos(\omega t)$. WaveHoltz~\cite{WaveHoltz2020}
+solves this wave equation over $T_s=N_pT$ ($T=2\pi/\omega$) with initial condition $w(\xv,0)=v$, $w_t(\xv,0)=0$, and filters the result,
+\begin{align}
+   \Pi v = \frac{2}{T_s}\int_0^{T_s}\Big(\cos(\omega t)-\frac14\Big)\,w(\xv,t;v)\,dt = Sv + \bv, \qquad \bv=\Pi 0 .
+\end{align}
+The Helmholtz solution is the fixed point $u=\Pi u$, that is $(I-S)u=\bv$; the fixed-point iteration is $v\leftarrow\Pi v$, and Krylov methods solve $(I-S)u=\bv$.
+The eigenvectors of $S$ are those of the Laplacian, with eigenvalues $\beta(\lambda_m;\omega)$; $\beta\approx1-C(\lambda_m-\omega)^2/\omega^2$ near
+$\lambda_m=\omega$, so the modes nearest resonance converge slowly, and the rate is $\max_m|\beta(\lambda_m;\omega)|$. The discrete iteration applies the
+boundary conditions at every time step, so the boundary data enter through $\bv$.
+
+\paragraph{The testbed analogue.} The testbed uses damped Jacobi for the definite problem~\eqref{eq:modelProblem} in place of the WaveHoltz map:
+one step updates the interior points and then applies the boundary conditions, so it is also an affine map $v\leftarrow Sv+\bv$ whose slow modes are
+eigenvectors (here the smoothest ones, with the smallest $\lambda_m$, instead of those near $\omega$), and the boundary data enter through $\bv$.
+Deflation, and its difficulties with inhomogeneous boundary data, are the same. A Helmholtz/WaveHoltz version of the testbed is future work.
+
+% ------------------------------------------------------------------------------------------
+\section{Discretization}\label{sec:discretization}
+
+\subsection{Grid and unknowns}
+In 1D the grid is $x_j=x_a+jh$, $j=-n_g,\dots,N+n_g$, $h=1/N$; in 2D it is the tensor-product grid $(x_i,y_j)$ on the unit square. The number of ghost lines is
+$n_g=p/2$ for order $p=2$ or $4$. The unknowns include the boundary and ghost points, as in cgWave. Let $I$ denote the interior points (all indices in $1,\dots,N-1$)
+and $B$ the boundary and ghost points.
+
+\subsection{Equations}
+\begin{itemize}
+  \item \textbf{Interior rows} ($I$): $\Delta_hU-\sigma U=f$, with the 3-point (5-point in 2D) Laplacian at order 2, and the wide 5-point
+    (9-point in 2D) Laplacian $\Delta_{4h}$ at order 4.
+  \item \textbf{Boundary rows}: $U=g$ at the boundary points (including the corners in 2D).
+  \item \textbf{Ghost rows} (option \texttt{-bcApproach} at order 4):
+    \begin{itemize}
+      \item \texttt{extrap}: extrapolation along the normal on both ghost lines (fifth order; third order at order 2), with zero data;
+      \item \texttt{cbc1}: CBC1, $\Delta_{4h}U=f+\sigma g$, on the first ghost line, and extrapolation on the second;
+      \item \texttt{cbc}: CBC1 on the first ghost line and CBC2, $(D_+D_-)^2U=\Delta f+\sigma f+\sigma^2g$ (the squared 5-point Laplacian in 2D), on the second.
+    \end{itemize}
+    In 2D the CBC rows are used at boundary points that are not corners of the square; ghost points next to the corners use extrapolation along the normal,
+    and corner ghost points use extrapolation in $x$. The $\sigma$ terms are put in the data, not the matrix, so the boundary rows are the same for
+    all $\sigma$.
+\end{itemize}
+With these equations the solution converges at the expected rates (order 2: 2.0; order 4 with \texttt{cbc}: 4.0; with \texttt{extrap}: about 4.7 between $N=20$ and $40$).
+
+\subsection{Block form and the reduced system}
+Collecting the rows,
+\begin{align}
+   A\Uv=\Rv:\qquad
+   \begin{bmatrix} A_{II} & A_{IB} \\ A_{BI} & A_{BB}\end{bmatrix}\begin{bmatrix}\Uv_I\\ \Uv_B\end{bmatrix} = \begin{bmatrix}\fv_I\\ \Gv\end{bmatrix},
+\end{align}
+where $\Gv$ holds the boundary data: $g$ in the Dirichlet rows, the CBC data~\eqref{eq:cbcData} in the CBC rows, and zero in the extrapolation rows.
+Eliminating $\Uv_B$ gives the reduced system $A_r\Uv_I=\fv_{\rm eff}$ with
+\begin{align}
+   A_r = A_{II}-A_{IB}A_{BB}^{-1}A_{BI}, \qquad \fv_{\rm eff} = \fv_I - A_{IB}A_{BB}^{-1}\Gv ,
+\end{align}
+which moves all the boundary data into the interior forcing (Appendix~\ref{sec:eliminate}).
+
+\subsection{The iteration: boundary and ghost points as unknowns}\label{sec:iterationMap}
+As in cgWave, each iteration updates the interior and then applies the boundary conditions:
+\begin{align}
+   v \leftarrow \text{BC}(v,\Gv), \qquad v_I \leftarrow v_I + \omega_JD^{-1}(\fv_I - A_Iv), \qquad v\leftarrow\text{BC}(v,\Gv),
+\end{align}
+where $\text{BC}(v,\Gv)$ sets $v_B=A_{BB}^{-1}(\Gv-A_{BI}v_I)$, $A_I$ denotes the interior rows of $A$, $D$ is their (constant) diagonal, and $\omega_J$ is the
+Jacobi weight (default $2/3$; undamped Jacobi diverges at order 4, since the highest mode gives $1-32/15<-1$). This is an affine map $\Pi(v)=Sv+\bv$, $\bv=\Pi(0)$,
+like the WaveHoltz map; the boundary data enter only through $\bv$. GMRES solves $(I-S)v=\bv$ matrix-free.
+The residual is $\|\bv-(I-S)v\|/\|\bv_0\|$ with $\bv_0=\Pi(0)$ for the undeflated problem, so all methods are measured on the same scale;
+for the fixed-point iteration it is the change in the iterate, $\|v^{k+1}-v^k\|$ (after any deflation of the iterate).
+
+\subsection{The discrete eigenproblem}\label{sec:discreteEigen}
+The eigenvectors used for deflation satisfy the interior equations with homogeneous boundary rows:
+\begin{align}
+   A_{II}\phi_I + A_{IB}\phi_B = -\lambda_m^2\phi_I, \qquad A_{BI}\phi_I + A_{BB}\phi_B = 0 ,
+\end{align}
+so $\phi_I$ is an eigenvector of $A_r$, $A_r\phi_I=-\lambda_m^2\phi_I$ (here $\lambda_m^2$ includes $\sigma$), and the extended vector has $\phi_B=-A_{BB}^{-1}A_{BI}\phi_I$.
+\begin{itemize}
+  \item \textbf{Left eigenvectors.} If $\psi_I$ is a left eigenvector of $A_r$, the extended vector $\psi=[\psi_I;\ \psi_B]$ with $\psi_B=-A_{BB}^{-T}A_{IB}^T\psi_I$
+    (a left eigenvector of the pencil $(A,\ \text{diag}(I,0))$) satisfies $\psi^T[\fv_I;\ \Gv]=\psi_I^T\fv_{\rm eff}$.
+  \item \textbf{Inner product and normalization}: $(u,v)_h=h^d\sum_{j\in I}u_jv_j$, $(\phi_m,\phi_m)_h=1$, $(\psi_m,\phi_m)_h=1$.
+  \item \textbf{Exact coefficients.} The solution's coefficients are $c_m=(\psi_m,\Uv)_h=-h^d\,\psi_m^T[\fv_I;\ \Gv]/\lambda_m^2$, the discrete form
+    of~\eqref{eq:poissonCoefficient}; the boundary data enter through $\Gv$.
+  \item \textbf{Symmetry.} When $A_r$ is symmetric, $\psi_m=\phi_m$ and the right eigenvectors are orthogonal. In the testbed (Cartesian grids):
+    \begin{center}\small
+    \begin{tabular}{|l|c|}
+    \hline
+    discretization & $\|A_r-A_r^T\|/\|A_r\|$ \\ \hline
+    order 2                                           & 0 \\
+    order 4, \texttt{cbc}                             & $10^{-19}$ (round-off) \\
+    order 4, \texttt{cbc1}                            & $5.9\times10^{-3}$ \\
+    order 4, \texttt{extrap}                          & $0.18$ \\ \hline
+    \end{tabular}
+    \end{center}
+    On curvilinear and overset grids the operator is not symmetric whatever the ghost treatment.
+  \item \textbf{Repeated eigenvalues.} In 2D the Laplacian on the square has repeated eigenvalues. The eigenvectors must be orthonormalized within each cluster
+    (when $A_r$ is symmetric only to round-off, \texttt{eig} returns a non-orthogonal basis of a repeated eigenspace), the left eigenvectors are taken as the
+    columns of $V^{-T}$, and deflation sets must contain complete clusters.
+  \item \textbf{Jacobi spectrum.} The iteration operator is $S=I-\omega_JD^{-1}A_r$ with eigenvalues $\mu_m=1-\omega_J\lambda_m^2/|D|$, so the slow modes are those with
+    the smallest $\lambda_m$, and the predicted rate after deflating $N_D$ modes is $\rho=\max_{m>N_D}|\mu_m|$.
+\end{itemize}
+
+% ------------------------------------------------------------------------------------------
+\section{Deflation}\label{sec:deflation}
+
+\subsection{The idea}
+The convergence rate of the iteration is set by the slowest modes: for the fixed-point iteration $\rho=\max_m|\mu_m|$ (Jacobi) or
+$\max_m|\beta(\lambda_m;\omega)|$ (WaveHoltz), and for Krylov methods by the condition number of $I-S$. Deflation removes a set $\Dc$ of $N_D$ eigenvectors
+with the slowest modes, so the rate becomes the largest $|\mu_m|$ for $m\notin\Dc$. For WaveHoltz the deflated modes are those with $\lambda_m$ nearest $\omega$;
+to keep the rate independent of $\omega$ their number must grow like $\omega^d$ in $d$ dimensions~\cite{DeflationArXiv2026}.
+
+\subsection{Direct eigenvector deflation (DEVD)}
+For homogeneous boundary conditions and exact eigenvectors, DEVD (Algorithm~\ref{alg:waveHoltzDeflation}, from~\cite{DeflationArXiv2026}) computes the
+coefficients of the solution from the forcing, $c_m=-(f,\phi_m)_h/\lambda_m^2$ (for Helmholtz $(f,\phi_m)/(\omega^2-\lambda_m^2)$), removes them from the forcing,
+\begin{align}
+   f_D = f - \sum_{m\in\Dc}(f,\phi_m)_h\,\phi_m = f + \sum_{m\in\Dc}\lambda_m^2c_m\phi_m ,
+\end{align}
+iterates on the deflated problem, whose solution has no components along the $\phi_m$, and adds the components back at the end (inflation),
+$u=v+\sum_mc_m\phi_m$.
+\begin{itemize}
+  \item \textbf{Deflating the iterate} (line 10 of Algorithm~\ref{alg:waveHoltzDeflation}): after each step, $v\leftarrow v-\sum_m(\phi_m,v)_h\phi_m$.
+    With $P=I-\sum_m\phi_m(\phi_m,\cdot)_h$ the iteration is $v\leftarrow P\,\Pi(v)$; $PS$ annihilates the deflated modes and has approximately the remaining
+    eigenvalues of $S$, so it converges at the deflated rate even when the $\phi_m$ are not orthogonal or are only approximate eigenvectors. Its fixed point,
+    however, loses the components that $P$ removes, so the error of the answer is about the error in the coefficients $c_m$.
+  \item \textbf{Consistent deflation.} With approximate eigenvectors, $A_h\phi_m\ne-\lambda_m^2\phi_m$ and inflation gives a wrong answer. Deflating with the operator
+    applied to the vectors, $f_D=f-A_h\sum_mc_m\phi_m$, makes $u=v+\sum_mc_m\phi_m$ exact for any $c_m$ (option \texttt{-deflateOp}); the accuracy of the $c_m$
+    then affects only the rate. It costs one application of the operator (a wave solve in WaveHoltz) per vector.
+\end{itemize}
+
+\begin{algorithm}[htb]
+\small
+\caption{WaveHoltz algorithm with eigenfunction deflation (Algorithm 2 of~\cite{DeflationArXiv2026}).}
+\begin{algorithmic}[1]
+  \Function{WaveHoltz}{$\omega$, $f$, $N_p$}
+    \State // Final time is $T_s=N_pT$, where $T=2\pi/\omega$.
+    \State $k=0$ \Comment WaveHoltz iteration counter
+    \State $v^{(k)}=0$ \Comment Initial guess (deflate if non-zero)
+    \State $f_d = f - \sum_{\phi_m\in\Dc} (f,\phi_m)_\Omega\,\phi_m$ \Comment Deflate forcing
+    \While{not converged} \Comment Start WaveHoltz iterations
+      \State $w^{(k)}(\xv,0)=v^{(k)}(\xv)$ \Comment Initial condition for the wave equation
+      \State $w^{(k)}(\xv,0:T_s)=$ solveWaveEquation($w^{(k)}(\xv,0)$, $f_d$) \Comment Wave solve with deflated forcing $f_d$
+      \State $v^{(k+1)}(\xv) = \dfrac{2}{T_s}\displaystyle\int_0^{T_s}\Big(\cos(\omega t)-\frac{1}{4}\Big)\,w^{(k)}(\xv,t)\,dt$ \Comment Time filter
+      \State $v^{(k+1)} = v^{(k+1)} - \sum_{\phi_m\in\Dc} (v^{(k+1)},\phi_m)_\Omega\,\phi_m$ \Comment Deflate iterate (skip with true eigenfunctions)
+      \State $k=k+1$
+    \EndWhile \Comment End WaveHoltz iterations
+    \State $v^{(k)} = v^{(k)} + \sum_{\phi_m\in\Dc} \dfrac{(f,\phi_m)_\Omega}{\omega^2-\lambda_m^2}\,\phi_m$ \Comment Inflate
+    \State $u=v^{(k)}$ \Comment Approximate Helmholtz solution
+  \EndFunction
+\end{algorithmic}
+\label{alg:waveHoltzDeflation}
+\end{algorithm}
+
+\subsection{Augmented Krylov methods}\label{sec:augmentedKrylov}
+Augmented Krylov methods add the deflation vectors $W=[w_1,\dots,w_{N_D}]$ to the Krylov space instead of changing the forcing. The vectors need only be linearly
+independent, so approximate eigenvectors work, and the methods converge to the discrete solution.
+\begin{itemize}
+  \item \textbf{Augmented GMRES} (AGMRES, Baglama and Reichel~\cite{BaglamaReichel2007}, Algorithm~\ref{alg:agmres}) finds the solution $\xv=[W,\ V_K]\,\yv$ that minimizes
+    the residual over the space spanned by $W$ and the Krylov space of the part of the right-hand side not in the range of $AW$. It needs $AW$: one application of $A=I-S$
+    (one wave solve) per vector, or $N_D$ multiplications by $\mu_m$ for exact eigenvectors (fewer with grouped $AW$ in cgwh).
+  \item \textbf{Deflated CG} (Saad et al.~\cite{SaadDeflatedCG2000}) for symmetric problems uses the projector
+    \[ P=I-W(W^TAW)^{-1}W^TA . \]
+    Deflating every mode with $1-\beta\le0.5$ gives a condition number of 3 and a rate of about $0.27$, independent of $\omega$.
+  \item \textbf{Augmented (recycled) BICGSTAB} (Amritkar et al.~\cite{AmritkarRecycledBiCGStab2015}) uses the same projections with a short recurrence.
+\end{itemize}
+
+\begin{algorithm}[htb]
+\small
+\caption{Augmented GMRES for $A\xv=\bv$, $\xv_0=0$ (as in \texttt{src/augmentedGmres.m}; Baglama and Reichel~\cite{BaglamaReichel2007}).}
+\begin{algorithmic}[1]
+  \Function{AGMRES}{$A$, $\bv$, $W$}
+    \State $AW = V_1R_1$ \Comment thin QR factorization ($N_D$ applications of $A$, unless $AW$ is known)
+    \State $\vv = \bv - V_1(V_1^T\bv)$, \quad $v_{N_D+1}=\vv/\|\vv\|$ \Comment remove the components in the range of $AW$
+    \For{$k=N_D+1,\ N_D+2,\dots$} \Comment Arnoldi
+      \State $\wv = A v_k$ \Comment one wave solve
+      \State orthogonalize $\wv$ against $v_1,\dots,v_k$ (twice), giving column $k$ of $H$; \ $v_{k+1}=\wv/\|\wv\|$
+      \State $\yv = \arg\min_{\yv}\|V_{1:k+1}^T\bv - H_{1:k+1,1:k}\,\yv\|$ \Comment $H_{1:N_D,1:N_D}=R_1$; residual $=$ the minimum
+      \If{residual $<$ tol} \textbf{break} \EndIf
+    \EndFor
+    \State $\xv = [W,\ v_{N_D+1},\dots,v_k]\,\yv$ \Comment note $W$, not $V_1$
+  \EndFunction
+\end{algorithmic}
+\label{alg:agmres}
+\end{algorithm}
+
+\subsection{What determines the rate and the accuracy}
+\begin{center}\small
+\begin{tabular}{|p{3.4cm}|p{6.2cm}|p{5cm}|}
+\hline
+method & rate & accuracy of the answer \\ \hline
+DEVD, forcing only          & deflated rate only if the $c_m$ are exact; otherwise a quick drop to about the coefficient error, then the undeflated rate
+                            & exact discrete solution (with exact eigenvectors, or \texttt{-deflateOp}) \\ \hline
+DEVD, forcing and iterate   & deflated rate, always & about the coefficient error \\ \hline
+AGMRES                      & deflated rate (for exact or good approximate eigenvectors) & exact discrete solution \\ \hline
+\end{tabular}
+\end{center}
+So the central question for DEVD is how accurately the coefficients $c_m$ can be computed.
+
+% ------------------------------------------------------------------------------------------
+\section{Issues with inhomogeneous boundary conditions}\label{sec:inhomogeneousIssues}
+
+\begin{enumerate}
+  \item \textbf{The boundary data are ignored.} The exact coefficients are $c_m=-h^d\psi_m^T[\fv_I;\ \Gv]/\lambda_m^2$; DEVD uses $-(f,\phi_m)_h/\lambda_m^2$,
+    which leaves out the $\Gv$ term (the discrete form of the boundary term in~\eqref{eq:poissonCoefficient}). With $g\ne0$ the error is $O(1)$:
+    the deflated modes are still driven by the boundary data, so DEVD is no faster than no deflation (it still converges to the right answer), and deflating the
+    iterate as well converges quickly to a wrong answer.
+  \item \textbf{Data in the CBC rows.} With CBCs, $\Gv$ contains $f+\sigma g$ and $\Delta f+\sigma f+\sigma^2g$, so the boundary rows carry data even when $g=0$,
+    unless $f$ is negligible at the boundary.
+  \item \textbf{Non-symmetric operators.} When $A_r$ is not symmetric (order 4 with extrapolated ghost lines, curvilinear and overset grids), the right eigenvectors
+    are not orthogonal and $\psi_m\ne\phi_m$. Only the right eigenvectors are usually available (on overset grids they are computed by EigenWave or SLEPc),
+    and projecting with them gives coefficients accurate only to truncation level. The difference $\psi_m-\phi_m$ is concentrated near the boundary, so forcing
+    near the boundary, including the effective forcing produced by the boundary data, gives the largest errors.
+  \item \textbf{Approximate eigenvectors}: from a coarser grid, computed with a different boundary treatment from the solver, or accurate only to truncation error.
+  \item \textbf{Repeated eigenvalues} (2D): the deflation set must contain complete clusters, with orthonormalized eigenvectors.
+\end{enumerate}
+Issues 1 and 2 are about the boundary data; issue 3 makes the simple fixes for 1 and 2 inexact; issue 4 limits any method that relies on exact eigenvectors.
+
+% ------------------------------------------------------------------------------------------
+\section{Fixes}\label{sec:fixes}
+
+\subsection{Fix 1: correct coefficients}
+Add the boundary term to the coefficients: in continuous form $-\big[(f,\phi_m)+\oint g\,\partial_n\phi_m\,ds\big]/\lambda_m^2$, with $\partial_n\phi_m$ approximated by
+one-sided differences (accurate to truncation error; \texttt{devdFlux}, 1D); in exact discrete form, with the extended left eigenvectors applied to the whole
+right-hand side, $c_m=-h^d\psi_m^T[\fv_I;\ \Gv]/\lambda_m^2$ (\texttt{devdLeft}). The latter includes the CBC data and is exact, but needs left eigenvectors.
+
+\subsection{Fix 2: lift the boundary data}\label{sec:liftsTheory}
+Write $U=U_g+\tilde U$ for a lift $U_g$, and solve for the remainder:
+\begin{align}
+   A\tilde U = \begin{bmatrix}\tilde{\fv}\\ \tilde{\Gv}\end{bmatrix}, \qquad \tilde{\fv}=\fv_I-A_IU_g, \qquad \tilde{\Gv}=\Gv-A_BU_g .
+\end{align}
+\begin{itemize}
+  \item \textbf{Any lift that satisfies the true boundary and ghost rows} ($A_BU_g=\Gv$) gives a remainder problem with homogeneous rows, $\tilde{\Gv}=0$,
+    to which DEVD applies. The lift need not satisfy any interior equation, need not be accurate, and need not be global: changing $U_g$ by any $e$ that
+    satisfies the homogeneous rows changes $\tilde f$ by $-A_Ie$, which the remainder absorbs exactly ($\tilde U\rightarrow\tilde U+e$).
+  \item \textbf{What the lift must achieve.} With a symmetric $A_r$, any such lift gives exact coefficients. With a non-symmetric $A_r$ and right eigenvectors,
+    the coefficient error is driven by $\tilde f$ near the boundary, so the lift should make $\tilde f$ small and smooth there: ideally $\tilde f$ and $\Delta\tilde f$
+    vanish on the boundary (compatible with the homogeneous CBCs).
+\end{itemize}
+The lifts tried:
+\begin{enumerate}
+  \item \textbf{Zero-interior lift}: $U_g=0$ in the interior, $U_{g,B}=A_{BB}^{-1}\Gv$ (the $\text{BC}(0)$ of cgwh). It costs one boundary-condition application. Then
+    $\tilde{\fv}=\fv_{\rm eff}$, so it is algebraically the same as eliminating the boundary and ghost points (Appendix~\ref{sec:eliminate}) and as the left-eigenvector
+    coefficients. Its $\tilde f$ is concentrated in the rows next to the boundary.
+  \item \textbf{Smooth and compatible lifts} (1D proxies): linear interpolation of $g$ (\texttt{smooth}); polynomials matching $g$ and the CBC data at each end,
+    so that $\tilde f=0$ (\texttt{compatible1}, cubic) or $\tilde f=\tilde f_{xx}=0$ (\texttt{compatible}, quintic) on the boundary.
+  \item \textbf{Poisson lifts} (\texttt{poisson1}, \texttt{poisson}): with $M=\Delta_h-s$, $s\ge0$ (\texttt{-liftShift}), and $\kappa=-\sigma-s$, solve
+    $Mu_0=f$, $u_0=g$; $Mu_1=\kappa u_0$, $u_1=0$; $Mu_2=\kappa u_1$, $u_2=0$ ($p/2+1$ solves), each with the CBCs of $M$ and known boundary values as data, and take
+    $U_g=\sum u_k$. Then $\tilde f=\kappa u_{\rm last}$ vanishes on the boundary, as does $\Delta\tilde f$, and the CBC data of the solves add up exactly to those
+    of the problem (Section~\ref{sec:poissonLift}). Each solve multiplies the low modes by about $|\kappa|/(\lambda_1^2+s)$, so the unshifted chain ($s=0$) blows up
+    when $\alpha$ (or $\omega$) exceeds $\lambda_1$; the shift with $s\sim\omega^2$ bounds the growth.
+  \item \textbf{$\gamma$ lift} (\texttt{gamma}): one solve of $(\Delta_h+\gamma)U_g=f$ with the true boundary rows and data, where $\gamma=-\sigma$ at the boundary
+    (to $O(d^3)$ in the distance $d$) and $\gamma\le0$ in the interior. Then the rows are exact, $\tilde f=(\gamma+\sigma)U_g=O(d^3)$, so $\tilde f$ and $\Delta\tilde f$
+    vanish on the boundary. For Helmholtz ($\gamma=\omega^2$ at the boundary) the lift problem is definite for layers up to about $0.45\lambda$ ($0.85\lambda$ with
+    interior $\gamma=-\omega^2$), $\lambda=2\pi/\omega$ (Section~\ref{sec:gammaLift}).
+  \item \textbf{Indefinite lifts and partial solves.} By the argument above, the bad modes of an indefinite lift operator can be removed from its forcing and never put
+    back, and a lift solve can be stopped early, without affecting the exactness of the remainder rows (Section~\ref{sec:gammaIndefinite}).
+  \item \textbf{Local lifts}: solve the lift equation only in a layer next to the boundaries with data, with $U=0$ beyond it, and extend by zero. The local Helmholtz lift
+    (the true equation in the layer) makes $\tilde f$ exactly zero next to the boundary; the local problems are small, and definite for layers thinner than about
+    $\lambda/2$ (Section~\ref{sec:localLift}).
+\end{enumerate}
+Algorithm~\ref{alg:testbedDeflation} gives the general form of DEVD with a lift used in the testbed; the methods (Section~\ref{sec:methods}) differ only in the lift
+and the coefficients.
+
+\begin{algorithm}[htb]
+\small
+\caption{Direct deflation with a lift (\texttt{src/solveMethod.m}), damped Jacobi version.}
+\begin{algorithmic}[1]
+  \Function{DeflatedSolve}{$f$, $\Gv$, $\{\phi_m,\psi_m,\lambda_m^2\}_{m\in\Dc}$}
+    \State Choose a lift $U_g$ \Comment $U_g=0$, or from \texttt{-lift}
+    \State $\tilde f = f - A_IU_g$, \quad $\tilde{\Gv} = \Gv - A_BU_g$ \Comment remainder problem
+    \State Compute coefficients $c_m\approx(\psi_m,\tilde U)_h$ \Comment depends on the method
+    \If{\texttt{deflateOp}}
+      \State $f_D = \tilde f - A_I\sum_m c_m\phi_m$ \Comment exact for approximate eigenvectors
+    \Else
+      \State $f_D = \tilde f + \sum_m \lambda_m^2 c_m\phi_m$ \Comment assumes $A_h\phi_m=-\lambda_m^2\phi_m$
+    \EndIf
+    \State $v=0$
+    \While{$\|v^{\rm new}-v\| > \texttt{tol}\,\|\bv_0\|$} \Comment or GMRES on $(I-S)v=\bv$
+      \State $v = \text{BC}(v,\tilde{\Gv})$ \Comment $v\leftarrow\Pi(v)$: boundary conditions,
+      \State $v_I = v_I + \omega_J D^{-1}(f_D - A_Iv)$ \Comment damped Jacobi step,
+      \State $v=\text{BC}(v,\tilde{\Gv})$ \Comment boundary conditions
+      \If{the iterate is deflated} $v = v - \sum_m (\phi_m,v)_h\,\phi_m$ \EndIf
+    \EndWhile
+    \State $u = U_g + v + \sum_m c_m\phi_m$ \Comment inflate
+  \EndFunction
+\end{algorithmic}
+\label{alg:testbedDeflation}
+\end{algorithm}
+
+\subsection{Lift plus deflation of the iterate}
+Deflating the iterate gives the deflated rate whatever the accuracy of the coefficients, and the error of the answer is about the coefficient error.
+Combined with a smooth lift, which makes the right-eigenvector coefficients accurate to truncation level, this gives a fast method that is accurate to the
+truncation error without left eigenvectors (\texttt{devdLiftIt}, Section~\ref{sec:liftIt}). It is the analogue of what is observed with DEVD in cgWave on
+overset grids when the forcing is small at the boundary.
+
+\subsection{Augmented Krylov needs no fix}
+AGMRES works with the original right-hand side, which already contains the boundary data, and converges to the discrete solution; in the tests it converges at the
+same rate with and without a lift (Section~\ref{sec:agmresLift}). A smooth lift only gives it a head start.
+
+
+% ==========================================================================================
+\part{The testbed}\label{part:testbed}
+% ==========================================================================================
+
+% ------------------------------------------------------------------------------------------
+\section{The testbed code}\label{sec:testbed}
+\sloppy
+
+The MATLAB code is in \texttt{research/deflation} (\texttt{README.md} has usage examples; \texttt{CLAUDE.md} has notes on the conventions).
+The driver \texttt{deflate.m} sets up the problem of Section~\ref{sec:equations} with the discretization of Section~\ref{sec:discretization}, runs a list of
+methods, and prints a table of iterations, rate, errors and coefficient errors. Options are given as \texttt{-name=value}; use function syntax when a value
+contains commas, for example
+\begin{center}
+\small\texttt{deflate('-nd=2','-order=4','-bcApproach=cbc','-methods=none,devd,devdLeft,devdLift')}
+\end{center}
+
+\subsection{Options}
+\begin{itemize}
+  \item Problem and discretization: \texttt{-nd=1|2}, \texttt{-N=} (cells per direction), \texttt{-order=2|4},
+    \texttt{-bcApproach=extrap|cbc1|cbc}, \texttt{-alpha=}, \texttt{-omega=} ($\sigma=\alpha^2-\omega^2$), \texttt{-problem=} (Section~\ref{sec:testProblems}).
+  \item Iteration: \texttt{-solver=jacobi|gmres}, \texttt{-omegaJ=} (Jacobi weight, default $2/3$), \texttt{-tol=}, \texttt{-maxIt=}.
+  \item Deflation: \texttt{-methods=} (comma-separated list, Section~\ref{sec:methods}), \texttt{-numDeflate=} ($N_D$; increased automatically to complete
+    a cluster), \texttt{-eigType=}, \texttt{-deflateOp=0|1}, \texttt{-lift=}, \texttt{-liftShift=}, \texttt{-gammaDelta=}.
+  \item Output: \texttt{-plotOption=}, \texttt{-savePlots=}, \texttt{-plotSuffix=}, \texttt{-xMax=}.
+\end{itemize}
+
+\subsection{Iterations}
+\begin{itemize}
+  \item \textbf{Damped Jacobi} (Section~\ref{sec:iterationMap}), the analogue of the WaveHoltz fixed-point iteration.
+  \item \textbf{GMRES} on $(I-S)v=\bv$, implemented as AGMRES (Algorithm~\ref{alg:agmres}) with no augmented vectors, using a direct least-squares solve at each step.
+  \item \textbf{AGMRES} (Algorithm~\ref{alg:agmres}) with the extended eigenvectors as augmented vectors; $AW$ is formed by applying $I-S$ to each vector.
+\end{itemize}
+
+\subsection{Eigenvectors (\texttt{-eigType})}
+\begin{itemize}
+  \item \texttt{discrete}: exact eigenvectors of $A_r$ (Section~\ref{sec:discreteEigen}), orthonormalized within clusters, with the biorthogonal left eigenvectors
+    (the columns of $V^{-T}$); the lowest $N_D$ modes are used.
+  \item \texttt{continuous}: $\sin(m\pi x)$ (products in 2D) sampled on the grid, with the continuous eigenvalues: approximate eigenvectors.
+  \item \texttt{coarse} (1D): discrete eigenvectors on a grid with $N/2$ cells, spline-interpolated (right vectors from the interior and boundary points,
+    left vectors from the interior points), with the coarse-grid eigenvalues.
+\end{itemize}
+
+\subsection{Methods (\texttt{-methods})}\label{sec:methods}
+All the direct-deflation methods follow Algorithm~\ref{alg:testbedDeflation}; they differ in the lift, the coefficients, and whether the iterate is deflated.
+\begin{center}\small
+\begin{tabular}{|l|l|l|l|}
+\hline
+method & lift & coefficients $c_m$ & notes \\ \hline
+\texttt{none}       & --                 & --                                                  & no deflation \\
+\texttt{devd}       & none               & $-(f,\phi_m)_h/\lambda_m^2$                          & Algorithm~\ref{alg:waveHoltzDeflation}; ignores the boundary data \\
+\texttt{devdIt}     & none               & $-(f,\phi_m)_h/\lambda_m^2$                          & also deflates the iterate \\
+\texttt{devdFlux}   & none               & $-[(f,\phi_m)_h+\oint g\,\partial_n\phi_m]/\lambda_m^2$ & Fix 1, continuous form (1D) \\
+\texttt{devdLeft}   & none               & $-h^d\psi_m^T[\fv_I;\ \Gv]/\lambda_m^2$             & Fix 1, exact (left eigenvectors) \\
+\texttt{devdLift}   & \texttt{-lift}     & $-(\tilde f,\phi_m)_h/\lambda_m^2$                   & Fix 2 \\
+\texttt{devdLiftIt} & \texttt{-lift}     & $-(\tilde f,\phi_m)_h/\lambda_m^2$                   & Fix 2 and deflation of the iterate \\
+\texttt{elim}       & zero               & $-(\fv_{\rm eff},\phi_m)_h/\lambda_m^2$              & iterates on the reduced system (Appendix~\ref{sec:eliminate}) \\
+\texttt{agmres}     & none               & --                                                  & AGMRES on the original problem \\
+\texttt{agmresLift} & \texttt{-lift}     & --                                                  & AGMRES on the remainder problem \\ \hline
+\end{tabular}
+\end{center}
+Lifts (\texttt{-lift}, Section~\ref{sec:liftsTheory}): \texttt{zero} (default), \texttt{smooth} (1D), \texttt{compatible1} and \texttt{compatible} (1D),
+\texttt{poisson1} and \texttt{poisson} (with \texttt{-liftShift=}$s$), and \texttt{gamma} (with \texttt{-gammaDelta=}$\delta$ and interior value $-s$).
+With \texttt{-deflateOp=1} the forcing is deflated with the operator applied to the vectors (consistent deflation).
+\texttt{devdFlux} approximates $\partial_n\phi_m$ with one-sided differences of the order of the scheme.
+
+\subsection{Test problems (\texttt{-problem})}\label{sec:testProblems}
+For the problems with an exact solution $u_e$, $f=\Delta u_e-\sigma u_e$ and $g=u_e$ on the boundary.
+\begin{itemize}
+  \item \texttt{trig}: $u_e=\cos(\pi k_x x+a)$ in 1D and $u_e=\cos(\pi k_x x+a)\cos(\pi k_y y+b)$ in 2D,
+    with defaults $k_x=1.5$, $a=0.3$, $k_y=1.25$, $b=0.2$ (options \texttt{-kx}, \texttt{-phase}, \texttt{-ky}, \texttt{-phaseY}).
+    Then $g\ne0$; in 1D $g(0)=0.955$ and $g(1)=0.296$.
+  \item \texttt{gZeroFBoundary}: $u_e=e^x\sin(\pi x)$ in 1D and $u_e=e^{x+y}\sin(\pi x)\sin(\pi y)$ in 2D, so $g=0$ but $f\ne0$
+    (and $\Delta f\ne0$) on the boundary. This isolates the effect of $f$ in the CBC rows.
+  \item \texttt{oneSide}: $u_e=e^{-b(x-x_a)}$ in 1D and $u_e=e^{-b(x-x_a)}e^{-64(y-1/2)^2}$ in 2D ($b=20$, option \texttt{-bOne}): the data and forcing are
+    negligible except near $x=x_a$ (for local lifts).
+  \item \texttt{gaussian}: a Gaussian source with zero boundary data and no exact solution (errors are measured against the direct solution only),
+    \begin{align}
+       f(\xv) = a_g\, e^{-\beta^2|\xv-\xv_0|^2}, \qquad g=0,
+    \end{align}
+    with defaults $a_g=1$, $\beta=20$, $x_0=0.4$ and, in 2D, $y_0=0.3$ (options \texttt{-amp}, \texttt{-beta}, \texttt{-x0}, \texttt{-y0}).
+    The source is negligible at the boundary: in 1D $f(0)=e^{-64}\approx2\times10^{-28}$ and $f(1)=e^{-144}$;
+    in 2D the largest boundary value is at $y=0$, $f=e^{-36}\approx2\times10^{-16}$.
+    This is the control case where plain DEVD should work. For the CBC2 data, $\Delta f = (4\beta^4|\xv-\xv_0|^2-2d\beta^2)f$ in $d$ dimensions.
+\end{itemize}
+
+\subsection{Outputs}
+\begin{itemize}
+  \item A table with, for each method: the number of iterations (matrix-vector products for GMRES), the asymptotic rate, the final residual,
+    the error against the direct solution $U_{\rm ref}$ of the full system, the error against the exact solution, and the coefficient error
+    $\max_m|c_m-c_m^{\rm true}|$, where $c_m^{\rm true}=(\psi_m,U_{\rm ref})_h$ uses the exact left eigenvectors. The table also shows the predicted Jacobi rates
+    and the asymmetry $\|A_r-A_r^T\|/\|A_r\|$.
+  \item Plots: residual histories with the predicted rates, and the spectrum of $S$ with the deflated modes marked.
+  \item Residuals are normalized by $\|\bv_0\|$ for the undeflated problem, and for the fixed-point iteration they measure the change in the iterate after any
+    deflation of the iterate (Section~\ref{sec:iterationMap}). (Before Dec 17 each method was normalized by its own $\|\bv\|$, and with deflation of the iterate the
+    residual was measured before the deflation, which made \texttt{devdIt} appear to stall; the tables in this document use the current definitions.)
+\end{itemize}
+
+\subsection{Helmholtz lift routines}
+Since the iterations are not meant for the indefinite Helmholtz problem, the Helmholtz lift tests use direct solves of the main problem:
+\begin{itemize}
+  \item \texttt{src/gammaDefiniteness.m}: the smallest eigenvalue of $-(\Delta_h+\gamma)$ as a function of the layer width (Section~\ref{sec:gammaLift}).
+  \item \texttt{src/gammaLiftHelmholtz.m}: the $\gamma$ lift computed directly, by partial GMRES, and with the bad modes dropped (Section~\ref{sec:gammaIndefinite}).
+  \item \texttt{src/localLiftHelmholtz.m}: local $\gamma$ and Helmholtz lifts (Section~\ref{sec:localLift}).
+\end{itemize}
+They report the remainder boundary data $|\tilde{\Gv}|/|\Gv|$, $\max|U_g|$, the size of $\tilde f$ near the boundary, and the error of the right-eigenvector coefficients
+for the $N_D$ modes of the main problem nearest resonance.
+
+\subsection{Code layout and regression tests}
+\begin{itemize}
+  \item \texttt{src/}: \texttt{setupGrid}, \texttt{defineProblem}, \texttt{buildOperator} (the full matrix with interior, boundary and ghost rows,
+    row types, and the reduced system), \texttt{getEigenvectors}, \texttt{solveMethod} (one method: lift, coefficients, deflated forcing, iteration, inflation; also the lifts),
+    \texttt{fixedPoint}, \texttt{augmentedGmres}, \texttt{gammaFunction}, the Helmholtz lift routines, \texttt{plotResults}, \texttt{writeCheckFile}.
+  \item \texttt{matlabUtilities/}: \texttt{assignCommandLineOption} and other utilities, copied from incompressibleNavierStokes.
+  \item \texttt{runChecks.m} and \texttt{check/}: regression tests, 30 cases (20 in 1D, 8 in 2D, 2 for the Helmholtz lift routines), one per documented finding.
+    \texttt{runChecks} compares with the saved check files and \texttt{runChecks -replace=1} saves new ones. Each check file stores, for every method,
+    the iteration count, the error against the direct solution and the coefficient error.
+\end{itemize}
+
+\fussy
+% ==========================================================================================
+\part{Results}\label{part:results}
+% ==========================================================================================
+
+% ------------------------------------------------------------------------------------------
+\section{Direct deflation with inhomogeneous boundary data (1D, order 2)}\label{sec:phase1}
+
+Damped Jacobi and GMRES for the 1D problem at order 2 (symmetric $A_r$), with the methods of Section~\ref{sec:methods}.
+
+\subsection{Damped Jacobi with $g\ne0$}
+
+Problem \texttt{trig}, $u=\cos(1.5\pi x+0.3)$, so $g=[0.955,\ 0.296]$; $N=20$, $\omega_J=2/3$, $N_D=4$ discrete eigenvectors.
+The predicted rates are $\rho=0.9918$ without deflation and $\rho=0.8047$ after deflating 4 modes.
+The truncation error is $|U_{\rm ref}-u_e|=7.2\times10^{-3}$.
+\begin{center}
+\begin{tabular}{|l|r|c|c|c|}
+\hline
+method & its & rate & $|u-U_{\rm ref}|$ & $\max_m|c_m-c_m^{\rm true}|$ \\ \hline
+\texttt{none}                         & 2202 & 0.992 & $8.5\times10^{-9}$  & -- \\
+\texttt{devd} (Algorithm~\ref{alg:waveHoltzDeflation}) & 2227 & 0.992 & $8.5\times10^{-9}$  & $0.56$ \\
+\texttt{devdIt} (also deflate iterate)&   94 & 0.805 & $0.97$ (wrong)      & $0.56$ \\
+\texttt{devdFlux} (Fix 1, continuous) & 1694 & 0.992 & $8.5\times10^{-9}$  & $2.0\times10^{-2}$ \\
+\texttt{devdLeft} (Fix 1, exact)      &   94 & 0.805 & $2.3\times10^{-10}$ & $5.2\times10^{-15}$ \\
+\texttt{devdLift} (Fix 2, zero lift)  &   94 & 0.805 & $2.3\times10^{-10}$ & $5.2\times10^{-15}$ \\
+\texttt{elim} (eliminated system)     &   93 & 0.805 & $2.8\times10^{-10}$ & $5.2\times10^{-15}$ \\ \hline
+\end{tabular}
+\end{center}
+
+\begin{figure}[htb]
+\begin{center}
+\includegraphics[width=7.5cm]{../fig/trigjacobiN20ND4ZoomResiduals}\quad
+\includegraphics[width=7cm]{../fig/trigN20ND4Spectrum}
+\end{center}
+\caption{Damped Jacobi, 1D, order 2, problem \texttt{trig} ($g\ne0$), $N=20$, $N_D=4$.
+Left: residual histories (first 250 iterations) with the predicted rates without and with deflation.
+Right: eigenvalues $\mu$ of the Jacobi iteration operator $S$ versus $\lambda$, with the deflated modes circled.}
+\label{fig:phase1Jacobi}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{Plain DEVD} is exactly as slow as no deflation when $g\ne0$: the modes near the slow end are still driven by $g$.
+    It still converges to the correct answer, since the inflated part and the slowly converging part add up.
+  \item \textbf{Deflating the iterate} (line 10 of Algorithm~\ref{alg:waveHoltzDeflation}) removes the components driven by $g$ at every step and never puts them back:
+    the iteration converges at the deflated rate (94 iterations) but to a wrong answer.
+  \item \textbf{The continuous flux fix} gets the coefficients right only to the truncation error ($2\times10^{-2}$ here).
+    The residual drops quickly to about $10^{-4}$ and then decreases at the undeflated rate.
+  \item \textbf{Left eigenvectors, the zero lift and elimination} give the same coefficients to round-off and reach the predicted rate.
+    This confirms that the three are equivalent (Appendix~\ref{sec:eliminate}).
+\end{itemize}
+
+\subsection{Other checks}
+
+\begin{itemize}
+  \item \textbf{Control case} (\texttt{gaussian}, $g=0$, $f$ negligible at the boundary): plain \texttt{devd}, \texttt{devdIt}, \texttt{devdLeft}
+    and \texttt{elim} all converge in 70--71 iterations, compared with 2704 without deflation.
+  \item \textbf{Smooth lift} (\texttt{-lift=smooth}, linear interpolation of $g$): 83 iterations, coefficients correct to round-off.
+    It needs fewer iterations than the zero lift (94) because the lift is already closer to the solution, so the initial residual is smaller.
+  \item \textbf{GMRES and AGMRES} ($N=100$, $N_D=6$): \texttt{devdLeft}, \texttt{devdLift}, \texttt{elim} and \texttt{agmres} all take 74 iterations;
+    AGMRES needs no fix. Plain GMRES, \texttt{devd} and \texttt{devdFlux} take about $N=100$ iterations, which in 1D is the size of the problem,
+    so GMRES comparisons will be more informative in 2D.
+\end{itemize}
+
+% ------------------------------------------------------------------------------------------
+\section{Order 4: ghost-point treatments and data in the CBC rows}\label{sec:phase2}
+
+
+Damped Jacobi, $N=20$, $N_D=4$, discrete eigenvectors. Iteration counts (tolerance $10^{-10}$):
+\begin{center}
+\begin{tabular}{|l|l|r|r|r|r|r|}
+\hline
+problem & ghost rows & \texttt{none} & \texttt{devd} & \texttt{devdLeft} & \texttt{devdLift} & \texttt{elim} \\ \hline
+\texttt{trig} ($g\ne0$)                   & \texttt{cbc}    & 2690 & 2724 & 112 & 112  & 111  \\
+                                          & \texttt{extrap} & 2601 & 2635 & 108 & 2428 & 2426 \\
+\texttt{gZeroFBoundary} ($g=0$, $f\ne0$)  & \texttt{cbc}    & 3221 & 2150 & 107 & 107  & 107  \\
+                                          & \texttt{extrap} & 3237 & 2169 & 107 & 2169 & 2167 \\
+\texttt{gaussian} ($g=0$, $f\approx0$)    & \texttt{cbc}    & 3377 &   84 &  84 &   84 &   84 \\
+                                          & \texttt{extrap} & 3377 & 1767 &  91 & 1767 & 1765 \\ \hline
+\end{tabular}
+\end{center}
+The predicted rates are $0.9934$ without deflation and $0.836$ with deflation.
+The relative asymmetry of the reduced operator, $\|A_r-A_r^T\|/\|A_r\|$, is $0$ with \texttt{cbc} and $0.18$ with \texttt{extrap}.
+
+\begin{figure}[htb]
+\begin{center}
+\includegraphics[width=7.5cm]{../fig/gZeroFBoundaryjacobiN20ND4O4cbcResiduals}\quad
+\includegraphics[width=7.5cm]{../fig/gaussianjacobiN20ND4O4extrapResiduals}
+\end{center}
+\caption{1D, order 4, damped Jacobi, $N=20$, $N_D=4$. Left: \texttt{gZeroFBoundary} with \texttt{cbc} ($g=0$ but $f\ne0$ in the CBC rows).
+Right: \texttt{gaussian} with \texttt{extrap} ($g=0$, $f$ negligible at the boundary, non-symmetric reduced operator).}
+\label{fig:phase2}
+\end{figure}
+
+\begin{enumerate}
+  \item \textbf{$f$ in the CBC rows breaks plain DEVD even when $g=0$.} For \texttt{gZeroFBoundary} with \texttt{cbc} the coefficient error of
+    plain \texttt{devd} is $10^{-3}$ and it takes 2150 iterations (Figure~\ref{fig:phase2}, left).
+    The zero lift (which satisfies the CBC rows with their data), elimination and left eigenvectors fix this (107 iterations).
+    The continuous flux fix does not, since it does not include the CBC data.
+  \item \textbf{With CBCs the reduced operator is symmetric in 1D}, so the right and left eigenvectors coincide and the lift or elimination is enough.
+  \item \textbf{With extrapolated ghost points the reduced operator is not symmetric}, and only the left eigenvectors work.
+    The lift and elimination fail even for the \texttt{gaussian} control case: the coefficient error is only $1.6\times10^{-6}$,
+    but the residual stalls near $10^{-6}$ and then decreases at the undeflated rate (Figure~\ref{fig:phase2}, right).
+    Here the obstacle is the non-orthogonality of the right eigenvectors, not the boundary data.
+    Deflating the iterate as well (\texttt{devdIt}) converges at the deflated rate (91 iterations) to an answer with error $3.3\times10^{-6}$,
+    which is the behaviour seen with DEVD in cgWave on overset grids (Section~\ref{sec:liftIt}).
+    This is relevant for cgwh, where the eigenvectors from genEigs used \texttt{-bcApproach=extrap},
+    and where curvilinear and overset operators are non-symmetric in any case.
+  \item \textbf{AGMRES} ($N=100$, $N_D=6$, order 4) takes 84 iterations with \texttt{extrap} and 85 with \texttt{cbc}, the same as \texttt{devdLeft}, with no fix.
+    With \texttt{extrap}, GMRES with \texttt{devdLift} or \texttt{elim} takes about $N$ iterations, as without deflation.
+\end{enumerate}
+
+\subsection{CBC1 with extrapolation of the second ghost line}\label{sec:cbc1}
+With CBC1 on the first ghost line and extrapolation on the second (\texttt{cbc1}) the reduced operator is mildly non-symmetric ($\|A_r-A_r^T\|/\|A_r\|=5.9\times10^{-3}$).
+The zero lift is no longer exact, but the right-eigenvector errors are 10--100 times smaller than with full extrapolation.
+Results ($N=20$, $N_D=4$, damped Jacobi):
+\begin{center}\footnotesize
+\begin{tabular}{|l|c|c|c|c|c|c|}
+\hline
+case & \shortstack{trunc.\\ error} & \shortstack{zero lift\\ coeff.\ err.} & \shortstack{Poisson lift\\ coeff.\ err.} & \shortstack{$\gamma$ lift\\ coeff.\ err.}
+     & \shortstack{Poisson lift +\\ it.\ defl.: error} & \shortstack{$\gamma$ lift +\\ it.\ defl.: error} \\ \hline
+1D \texttt{trig}             & $4.9\times10^{-5}$ & $8.8\times10^{-3}$ & -- & -- & -- & -- \\
+1D \texttt{trig}, $\alpha=5$ & $1.7\times10^{-5}$ & -- & $5.6\times10^{-5}$ & $2.6\times10^{-5}$ & $8.4\times10^{-5}$ & $4.7\times10^{-5}$ \\
+2D \texttt{trig}             & $2.5\times10^{-5}$ & $2.2\times10^{-3}$ & -- & -- & -- & -- \\
+2D \texttt{trig}, $\alpha=5$ & $1.5\times10^{-5}$ & -- & $2.0\times10^{-7}$ & $1.8\times10^{-5}$ & $3.5\times10^{-7}$ & $6.0\times10^{-5}$ \\
+1D \texttt{gaussian}         & -- & $2.5\times10^{-7}$ & & & & \\
+2D \texttt{gaussian}         & -- & $8.9\times10^{-9}$ & & & & \\ \hline
+\end{tabular}
+\end{center}
+(For $\alpha=0$ the Poisson lift is the solution itself; the Gaussian has $g=0$ and $f\approx0$ at the boundary, so its coefficient error is the floor.)
+For comparison, with full extrapolation the Gaussian floor is $1.6\times10^{-6}$ (1D) and $1.2\times10^{-7}$ (2D), and the zero-lift coefficient error for
+\texttt{trig} is $0.14$ (1D) and $3.6\times10^{-2}$ (2D). Left eigenvectors and AGMRES remain exact (91 iterations for both, GMRES, 2D, $N=40$, $N_D=10$;
+the zero lift takes 144, as many as no deflation, 148).
+
+% ------------------------------------------------------------------------------------------
+\section{Approximate eigenvectors}\label{sec:approxEigenvectors}
+
+Eigenvectors that are only approximate (sampled continuous eigenfunctions, or coarse-grid eigenvectors interpolated to the fine grid), 1D.
+
+\subsection{Inflation must use $A_h\phi$}\label{sec:approxEig}
+
+With approximate eigenvectors (\texttt{-eigType=continuous}, sampled $\sin(m\pi x)$ with the continuous $\lambda_m$),
+every DEVD variant converges quickly but to the wrong answer:
+\texttt{devdLeft}, \texttt{devdLift} and \texttt{elim} converge in 93--94 iterations with $|u-U_{\rm ref}|=1.3\times10^{-2}$,
+larger than the truncation error $7.2\times10^{-3}$ (plain \texttt{devd}: 2227 iterations and $4.7\times10^{-3}$).
+The reason is that the deflation and inflation assume $A_h\phi_m=-\lambda_m^2\phi_m$, which holds only for the exact discrete eigenvectors.
+A remedy is to deflate the forcing with the discrete operator applied to the vectors,
+\begin{align}
+   f_D = f - A_h\Big(\sum_m c_m\phi_m\Big), \qquad u = v + \sum_m c_m\phi_m ,
+\end{align}
+which is exact for any $c_m$; the accuracy of the $c_m$ then affects only the convergence rate.
+In WaveHoltz this costs one wave solve per vector, the same as forming $AW$ for AGMRES.
+This is option \texttt{-deflateOp=1}; results are in Section~\ref{sec:phase2approx}.
+
+\subsection{Consistent deflation and coarse-grid eigenvectors}\label{sec:phase2approx}
+
+Problem \texttt{trig} ($g\ne0$), order 2, $N=20$, $N_D=4$, damped Jacobi. With \texttt{-deflateOp=1} all methods converge to the correct answer:
+\begin{center}
+\begin{tabular}{|l|c|c|c|c|c|}
+\hline
+eigType, \texttt{deflateOp} & \texttt{devd} & \texttt{devdLeft} & \texttt{devdLift} & \texttt{elim} & $|u-U_{\rm ref}|$ (\texttt{devdLeft}) \\ \hline
+continuous, 0 & 2227 & 94   & 94   & 93   & $1.3\times10^{-2}$ (wrong) \\
+continuous, 1 & 2227 & 1451 & 1451 & 1451 & $8.5\times10^{-9}$ \\
+coarse, 0     & 2227 & 1620 & 1447 & 1447 & $2.7\times10^{-2}$ (wrong) \\
+coarse, 1     & 2229 & 1695 & 1567 & 1567 & $8.5\times10^{-9}$ \\ \hline
+\end{tabular}
+\end{center}
+(Iteration counts; no deflation takes 2202.)
+\begin{itemize}
+  \item With \texttt{-deflateOp=1} the answers are correct, but the convergence is not accelerated.
+    The coefficients are only approximate (errors of about $0.5\%$ for the continuous sines and $2$--$5\%$ for the coarse-grid vectors),
+    so the residual drops quickly at first and then decreases at the undeflated rate.
+  \item Direct deflation needs accurate eigenvectors. AGMRES with the same coarse-grid vectors
+    ($N=100$, $N_D=6$, GMRES) converges in 74 iterations, the same as with the exact vectors.
+  \item A possible way to accelerate the fixed-point iteration with approximate vectors is a Galerkin correction in the span of the vectors
+    after each step (a two-level, deflated Jacobi step), $v \leftarrow v + \Phi(\Psi^TA\Phi)^{-1}\Psi^T(f-Av)$. It needs $A\Phi$,
+    one wave solve per vector, as for $AW$. (Not implemented in the testbed.)
+\end{itemize}
+
+% ------------------------------------------------------------------------------------------
+\section{Compatible lifts: smooth lifts and right eigenvectors}\label{sec:compatibleLift}
+
+The Poisson lifts (Section~\ref{sec:liftsTheory}) are built so that the remainder's forcing $\tilde f$ is smooth and vanishes on the boundary
+(with three solves, $\tilde f$ and $L\tilde f$ both vanish there). This differs from the zero-interior lift (Section~\ref{sec:eigenExpansions}), whose $\tilde f$ is
+concentrated in the rows next to the boundary.
+\begin{itemize}
+  \item The zero lift is algebraically the same as elimination and the left-eigenvector fix, so it is exact when the reduced operator is symmetric
+    and fails when it is not (Section~\ref{sec:phase2}).
+  \item With a non-symmetric operator, deflating with right eigenvectors errs in proportion to how much $\tilde f$ ``sees'' the difference between
+    the left and right eigenvectors, which is concentrated near the boundary. A lift whose $\tilde f$ vanishes near the boundary should
+    therefore make right-eigenvector deflation accurate to the truncation error.
+\end{itemize}
+For Poisson the true Poisson lift is the solution itself, so it cannot be tested here. A cheap 1D proxy is a polynomial lift that satisfies
+the compatibility conditions at both ends (option \texttt{-lift=}):
+\begin{itemize}
+  \item \texttt{compatible1}: a cubic with $p=g$ and $p''=f$ at each end, so $\tilde f=f-p''=0$ on the boundary;
+  \item \texttt{compatible}: a quintic that also has $p''''=f_{xx}$, so $\tilde f$ and $\tilde f_{xx}$ vanish on the boundary.
+\end{itemize}
+The boundary and ghost values of the lift are then set from the boundary rows with the true data, as for the other lifts.
+
+\subsection{Results}
+
+Damped Jacobi, $N=20$, $N_D=4$, discrete right eigenvectors (\texttt{devdLift}).
+Coefficient error $\max_m|c_m-c_m^{\rm true}|$ and, in brackets, iterations to $10^{-10}$:
+\begin{center}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{|l|l|c|c|c|c|c|}
+\hline
+order, ghost rows & problem & zero & linear & \texttt{compatible1} & \texttt{compatible} & \texttt{devdLeft} \\ \hline
+4, \texttt{extrap} & \texttt{trig}           & $0.14$ (2428) & $2.6\times10^{-3}$ (1822) & $8.9\times10^{-5}$ (984)  & $1.6\times10^{-4}$ (975)  & (108) \\
+4, \texttt{extrap} & \texttt{gZeroFBoundary} & $1.1\times10^{-3}$ (2169) & $1.1\times10^{-3}$ (2169) & $1.6\times10^{-5}$ (1364) & $6.0\times10^{-6}$ (1148) & (107) \\
+4, \texttt{extrap} & \texttt{gaussian}       & $1.6\times10^{-6}$ (1767) & same & same & same & (91) \\ \hline
+4, \texttt{cbc}    & \texttt{trig}           & round-off (112) & round-off (99) & round-off (85) & round-off (72) & (112) \\
+4, \texttt{cbc}    & \texttt{gZeroFBoundary} & round-off (107) & round-off (107) & round-off (93) & round-off (75) & (107) \\
+2, \texttt{extrap} & \texttt{trig}           & round-off (94)  & round-off (83)  & round-off (72) & round-off (63) & (94) \\ \hline
+\end{tabular}}
+\end{center}
+Iterations to a given tolerance, order 4, \texttt{extrap}:
+\begin{center}
+\begin{tabular}{|l|c|r|r|r|r|r|}
+\hline
+problem & tolerance & \texttt{none} & \texttt{devdLeft} & zero lift & \texttt{compatible1} & \texttt{compatible} \\ \hline
+\texttt{trig}           & $10^{-4}$ &  508 & 31 &  335 &   5 &   1 \\
+                        & $10^{-6}$ & 1206 & 57 & 1033 &  33 &  38 \\
+                        & $10^{-8}$ & 1903 & 82 & 1731 & 286 & 277 \\
+\texttt{gZeroFBoundary} & $10^{-4}$ & 1144 & 30 &  101 &  16 &   3 \\
+                        & $10^{-6}$ & 1842 & 56 &  773 &  83 &  38 \\
+                        & $10^{-8}$ & 2539 & 82 & 1471 & 667 & 450 \\ \hline
+\end{tabular}
+\end{center}
+
+\begin{figure}[htb]
+\begin{center}
+\includegraphics[width=7.5cm]{../fig/trigjacobiN20ND4O4extrapZeroLiftResiduals}\quad
+\includegraphics[width=7.5cm]{../fig/trigjacobiN20ND4O4extrapCompatibleLiftResiduals}
+\end{center}
+\caption{Order 4, \texttt{extrap} (non-symmetric reduced operator), problem \texttt{trig}, $N=20$, $N_D=4$:
+deflation with right eigenvectors and the zero lift (left) and the quintic compatible lift (right), compared with left eigenvectors.}
+\label{fig:compatibleLift}
+\end{figure}
+
+\begin{enumerate}
+  \item \textbf{The smoother the lift, the better right eigenvectors do.} Moving $\tilde f$ away from the boundary reduces the coefficient error
+    for \texttt{trig} from $0.14$ (zero lift) to $2.6\times10^{-3}$ (linear) and about $10^{-4}$ (compatible lifts).
+    This supports the picture that the left and right eigenvectors differ mostly near the boundary.
+  \item \textbf{There is a floor.} The \texttt{gaussian} control, whose forcing is already negligible near the boundary, still has a coefficient
+    error of $1.6\times10^{-6}$. With a non-symmetric operator, right eigenvectors are accurate only to truncation level, whatever the lift.
+  \item \textbf{Practical effect.} With the compatible lifts the residual decreases at the deflated rate to about $10^{-7}$ and then at the
+    undeflated rate (Figure~\ref{fig:compatibleLift}). For engineering tolerances this is good: to $10^{-6}$ the compatible lifts take
+    33--38 iterations for \texttt{trig}, compared with 57 for left eigenvectors and 1206 without deflation.
+    Only left eigenvectors (or AGMRES) keep the full rate down to $10^{-10}$.
+  \item \textbf{Part of the gain is a head start.} For Poisson the compatible lift already approximates the solution, so the initial residual is small
+    (for \texttt{trig} at tolerance $10^{-4}$ the quintic lift needs one iteration). In Helmholtz at high frequency the lift will not approximate
+    the solution, so this part of the advantage will shrink; the reduction in the coefficient error should remain.
+  \item \textbf{Symmetric cases} (order 2, or order 4 with CBCs): every lift is exact to round-off; the smoother lifts only add the head start
+    (for example 63--72 iterations instead of 94--112).
+\end{enumerate}
+
+\paragraph{Implication for cgWave.} On curvilinear and overset grids, where the operator is non-symmetric and left eigenvectors are not available,
+a smooth compatible lift (the Poisson lifts) with right-eigenvector deflation should be effective to truncation-level tolerances.
+Going below that needs AGMRES (or left eigenvectors). The Poisson lifts themselves can be tested in the Helmholtz version (Section~\ref{sec:status}).
+
+% ------------------------------------------------------------------------------------------
+\section{Modified Helmholtz equation and the Poisson lifts}\label{sec:poissonLift}
+
+For Poisson the Poisson lift is the solution itself. To test the Poisson lifts (Section~\ref{sec:liftsTheory}), the testbed can solve the definite
+modified Helmholtz equation (option \texttt{-alpha=})
+\begin{align}
+   u_{xx} - \alpha^2 u = f, \qquad u = g \text{ on the boundary},
+\end{align}
+which is the Helmholtz case with $\omega^2$ replaced by $-\alpha^2$. Jacobi, GMRES and the deflation are unchanged;
+the eigenvectors are those of the Poisson problem with eigenvalues shifted, $\lambda_m^2\rightarrow\lambda_m^2+\alpha^2$.
+From $u_{xx}=f+\alpha^2u$ the compatibility conditions at the boundary are
+\begin{align}
+   \text{CBC1: } \Delta_{4h}u = f + \alpha^2 g, \qquad \text{CBC2: } (D_+D_-)^2u = f_{xx} + \alpha^2 f + \alpha^4 g .
+\end{align}
+The $\alpha$ terms are put in the data, not in the matrix, so the boundary rows are the same as for Poisson.
+
+\subsection{Poisson lifts and shifted Poisson lifts}
+
+The lifts are computed with the shifted operator $M = L - s$, $L=D_{xx}$, $s\ge0$ (option \texttt{-liftShift=s}; $s=0$ gives the Poisson lifts).
+Writing the equation as $Mu = f + \kappa u$ with $\kappa = \alpha^2 - s$,
+\begin{align}
+   & M u_0 = f,            && u_0 = g, \\
+   & M u_1 = \kappa u_0,   && u_1 = 0, \\
+   & M u_2 = \kappa u_1,   && u_2 = 0,
+\end{align}
+and $U_g = u_0+u_1+\dots$ (option \texttt{-lift=poisson}: $p/2+1$ solves for order $p$; \texttt{-lift=poisson1}: $u_0$ only). Then
+\begin{align}
+   \tilde f = f - (L-\alpha^2)U_g = \kappa\, u_{\rm last},
+\end{align}
+which vanishes on the boundary, and at order 4 so does $L\tilde f$.
+Each solve uses the CBCs of $M$ with known boundary values as data: for $Mv=h$, $v=\gamma$, CBC1 is $Lv = h+s\gamma$ and CBC2 is $L^2v = h_{xx}+s(h+s\gamma)$, which gives
+\begin{align}
+  u_0:&\quad \text{CBC1 } f + s g, && \text{CBC2 } f_{xx} + s(f + s g), \\
+  u_1:&\quad \text{CBC1 } \kappa g, && \text{CBC2 } \kappa(f + 2 s g), \\
+  u_2:&\quad \text{CBC1 } 0, && \text{CBC2 } \kappa^2 g .
+\end{align}
+The sums are $f+\alpha^2g$ and $f_{xx}+\alpha^2f+(s+\kappa)^2g = f_{xx}+\alpha^2f+\alpha^4g$, exactly the data of the full problem,
+so the remainder's boundary and ghost rows are homogeneous to round-off.
+For \texttt{poisson1} the remainder rows are not homogeneous; the remainder is then solved with the general data
+$\tilde{\Gv} = \Gv - A_B U_g$ (used for all lifts; $\tilde{\Gv}=0$ when the lift satisfies all the boundary rows).
+
+\paragraph{Growth of the lift.} Each solve multiplies the low modes by about $|\kappa|/(\lambda_1^2+s)$. For the unshifted lift ($s=0$) this is
+$\alpha^2/\lambda_1^2$, which is large when $\alpha>\lambda_1$; for Helmholtz it is $\omega^2/\lambda_1^2$, so at high frequency the unshifted lift grows like
+$(\omega/\lambda_1)^{2k}$ with the number of solves. For Helmholtz with the shift, $\kappa=-(\omega^2+s)$ and the growth per solve is at most
+$(\omega^2+s)/s$, for example at most 2 with $s=\omega^2$, while the solves remain definite (and suitable for multigrid).
+
+\subsection{Results}
+
+Checks: with $\alpha=0$ the Poisson lift is the solution (0 iterations); with the full chain the remainder boundary data are zero to round-off
+($|\tilde{\Gv}|$ between $10^{-10}$ and $10^{-7}$ with CBC2 data of order $\alpha^4\approx1.6\times10^5$), while for \texttt{poisson1}
+$|\tilde{\Gv}|$ is $4\times10^2$ to $8\times10^3$.
+
+Damped Jacobi, order 4, $N=20$, $N_D=4$, discrete right eigenvectors (\texttt{devdLift}), $s=0$.
+Iterations to $10^{-10}$ and, in brackets, the coefficient error:
+\begin{center}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{|c|l|l|r|r|r|r|r|r|}
+\hline
+$\alpha$ & ghost rows & problem & \texttt{none} & \texttt{devdLeft} & zero lift & \texttt{compatible} & \texttt{poisson1} & \texttt{poisson} \\ \hline
+5  & \texttt{cbc}    & \texttt{trig}           & 829 & 104 & 104 ($3\times10^{-15}$) & 67 ($2\times10^{-14}$) & 554 ($8\times10^{-4}$) & 69 ($3\times10^{-14}$) \\
+5  & \texttt{cbc}    & \texttt{gZeroFBoundary} & 974 &  99 &  99 ($2\times10^{-14}$) & 69 ($2\times10^{-14}$) & 382 ($3\times10^{-6}$) & 63 ($6\times10^{-14}$) \\
+5  & \texttt{extrap} & \texttt{trig}           & 803 & 100 & 699 ($4\times10^{-2}$)  & 292 ($4\times10^{-4}$) & 529 ($1\times10^{-3}$) & 306 ($6\times10^{-4}$) \\
+5  & \texttt{extrap} & \texttt{gZeroFBoundary} & 978 &  99 & 615 ($7\times10^{-4}$)  & 333 ($2\times10^{-5}$) & 335 ($3\times10^{-4}$) & 335 ($2\times10^{-3}$) \\ \hline
+20 & \texttt{cbc}    & \texttt{trig}           &  99 &  57 &  57 ($4\times10^{-16}$) & 37 ($4\times10^{-15}$) & 72 ($3\times10^{-3}$)  & 61 ($2\times10^{-11}$) \\
+20 & \texttt{extrap} & \texttt{trig}           &  96 &  55 &  75 ($1\times10^{-2}$)  & 57 ($1\times10^{-3}$)  & 69 ($9\times10^{-3}$)  & 90 ($7$) \\
+20 & \texttt{extrap} & \texttt{gZeroFBoundary} & 107 &  50 &  61 ($2\times10^{-4}$)  & 51 ($5\times10^{-5}$)  & 71 ($1\times10^{-2}$)  & 99 ($18$) \\ \hline
+\end{tabular}}
+\end{center}
+(For $\alpha=20$ the problem is strongly definite and Jacobi converges quickly even without deflation.)
+
+
+\medskip
+Shifted Poisson lifts, \texttt{-lift=poisson}, order 4: iterations to $10^{-10}$, coefficient error, and the size of the remainder's
+right-hand side relative to the original one, $\|\tilde{\bv}\|/\|\bv_0\|$:
+\begin{center}\small
+\begin{tabular}{|c|l|l|c|r|c|c|}
+\hline
+$\alpha$ & ghost rows & problem & $s$ & its & $\max_m|c_m-c_m^{\rm true}|$ & $\|\tilde{\bv}\|/\|\bv_0\|$ \\ \hline
+20 & \texttt{extrap} & \texttt{trig} & $0$ & 90 & $7.0$ & $1.5$ \\
+ & &  & $\alpha^2/4$ & 63 & $2.7\times10^{-3}$ & $4\times10^{-2}$ \\
+ & &  & $\alpha^2/2$ & 51 & $1.3\times10^{-4}$ & $8\times10^{-3}$ \\
+ & &  & $3\alpha^2/4$ & 41 & $7.2\times10^{-6}$ & $8\times10^{-4}$ \\
+\hline
+20 & \texttt{extrap} & \texttt{gZeroFBoundary} & $0$ & 99 & $18$ & $19$ \\
+ & &  & $\alpha^2/4$ & 69 & $5.6\times10^{-3}$ & $7\times10^{-3}$ \\
+ & &  & $\alpha^2/2$ & 57 & $2.4\times10^{-4}$ & $9\times10^{-4}$ \\
+ & &  & $3\alpha^2/4$ & 45 & $9.3\times10^{-6}$ & $8\times10^{-5}$ \\
+\hline
+20 & \texttt{cbc} & \texttt{trig} & $0$ & 61 & $2\times10^{-11}$ & $0.34$ \\
+ & &  & $\alpha^2/4$ & 56 & $8\times10^{-14}$ & $5\times10^{-2}$ \\
+ & &  & $\alpha^2/2$ & 51 & $2\times10^{-15}$ & $8\times10^{-3}$ \\
+ & &  & $3\alpha^2/4$ & 43 & $7\times10^{-16}$ & $6\times10^{-4}$ \\
+\hline
+5 & \texttt{extrap} & \texttt{trig} & $0$ & 306 & $6.3\times10^{-4}$ & $7\times10^{-5}$ \\
+ & &  & $\alpha^2/4$ & 259 & $6.1\times10^{-5}$ & $2\times10^{-5}$ \\
+ & &  & $\alpha^2/2$ & 197 & $6.7\times10^{-6}$ & $4\times10^{-6}$ \\
+ & &  & $3\alpha^2/4$ & 99 & $4.0\times10^{-7}$ & $5\times10^{-7}$ \\
+\hline
+\end{tabular}
+\end{center}
+
+\begin{enumerate}
+  \item \textbf{With CBC ghost rows (symmetric operator) the full Poisson chain works and the single solve does not.}
+    The chain gives coefficients correct to round-off. \texttt{poisson1} leaves data in the ghost rows ($\tilde f\ne0$ and the CBC data do not match),
+    and behaves like the \texttt{gZeroFBoundary} case of Section~\ref{sec:phase2} (554 iterations instead of 69 for \texttt{trig}, $\alpha=5$).
+    This confirms that the extra solves are needed.
+  \item \textbf{With extrapolated ghost rows (non-symmetric operator) the Poisson lift is no better than the polynomial compatible lift}:
+    both are limited to truncation-level coefficient errors with right eigenvectors.
+  \item \textbf{The unshifted chain blows up when $\alpha>\lambda_1$.} At $\alpha=20$ each solve multiplies the low modes by about $\alpha^2/\pi^2\approx40$;
+    the remainder's right-hand side is 1.5 to 19 times the original one and the coefficient errors are 7 to 18.
+    The same growth, $(\omega/\lambda_1)^{2k}$, would occur for Helmholtz at high frequency.
+  \item \textbf{The shifted chain controls the growth.} Increasing $s$ reduces the size of the lift's remainder and the coefficient error.
+\end{enumerate}
+
+\paragraph{Caveat.} For the modified Helmholtz equation, as $s\rightarrow\alpha^2$ the shifted operator becomes the problem operator ($\kappa\rightarrow0$),
+so the lift approaches the exact solution. The improvement with $s$ in the table therefore mixes two effects: bounding the growth of the lift,
+and simply solving the problem. For Helmholtz, $\kappa=-(\omega^2+s)$ cannot be made small, so only the bounded growth carries over.
+This needs to be tested with the Helmholtz/WaveHoltz version (Section~\ref{sec:status}).
+
+\paragraph{Summary.} The Poisson chain gives exactly homogeneous remainder rows and works whenever the operator is symmetric.
+For non-symmetric operators no lift does better than truncation-level accuracy with right eigenvectors.
+At high frequency the unshifted chain is unusable; a shifted chain with $s$ of order $\omega^2$ is the version to try in cgWave.
+
+% ------------------------------------------------------------------------------------------
+\section{The $\gamma$ lift: one variable-coefficient solve}\label{sec:gammaLift}
+
+\subsection{Idea}
+For Helmholtz, $\Delta u+\omega^2u=f$, $u=g$, compute the lift from a single solve of
+\begin{align}
+   \Delta U_g + \gamma(\xv)\,U_g = f, \qquad \text{with the true boundary rows and data,}
+\end{align}
+where $\gamma=\omega^2$ at the boundary and $\gamma\le0$ in the interior. With $\eta=\gamma-\omega^2$:
+\begin{itemize}
+  \item The lift satisfies the same boundary rows with the same data as the solution, so the remainder's boundary and ghost rows are exactly
+    homogeneous ($\tilde{\Gv}=0$), for any $\gamma$.
+  \item The remainder forcing is $\tilde f = f-(\Delta+\omega^2)U_g = \eta\,U_g$.
+  \item If $\eta=O(d^3)$ in the distance $d$ to the boundary ($\eta=\partial_n\eta=\partial_n^2\eta=0$ there), then $\tilde f=0$ and
+    $\Delta\tilde f = U_g\Delta\eta+2\nabla\eta\cdot\nabla U_g+\eta\Delta U_g=0$ on the boundary, and the lift's CBCs agree with the Helmholtz CBCs
+    ($\Delta U=f-\omega^2g$, $\Delta^2U=\Delta f-\omega^2f+\omega^4g$). One solve does what the 2 or 3 solves of the Poisson chain did;
+    at order $p$, $\eta=O(d^{p-1})$ is needed.
+\end{itemize}
+The testbed uses (\texttt{-lift=gamma}, \texttt{-gammaDelta=}$\delta$, \texttt{-liftShift=}$s$)
+\begin{align}
+   & \gamma = \gamma_b + (\gamma_i-\gamma_b)\,\chi, \qquad \chi=\chi_1(d_x/\delta)\,[\chi_1(d_y/\delta)\ \text{in 2D}], \\
+   & \chi_1(t)=t^3(10-15t+6t^2)\ \ (0\le t\le1), \qquad \chi_1(t)=1\ \ (t\ge1),
+\end{align}
+with $d_x,d_y$ the distances to the nearest $x$ and $y$ boundaries, $\gamma_i=-s$, and $\gamma_b=\omega^2$ for Helmholtz or $\gamma_b=-\alpha^2$ for the
+modified Helmholtz equation of the testbed. $\chi_1$ has $\chi_1=\chi_1'=\chi_1''=0$ at $t=0$ and $\chi_1=1$, $\chi_1'=\chi_1''=0$ at $t=1$.
+
+\subsection{Definiteness for Helmholtz}
+For Helmholtz $\gamma>0$ in a layer next to the boundary, so the lift problem is definite only if the layer is thin enough.
+Simple bounds are $\delta<\lambda/4$ (a 1D layer with $\gamma=\omega^2$ throughout) or $\delta<1/(2\omega)\approx0.08\lambda$ (Hardy's inequality),
+$\lambda=2\pi/\omega$. The routine \texttt{gammaDefiniteness} computes the smallest eigenvalue of $-(\Delta_h+\gamma)$ (homogeneous boundary rows)
+with $\gamma_b=\omega^2$:
+\begin{center}\small
+\begin{tabular}{|l|c|c|c|c|c|c|c|c|}
+\hline
+$\min\text{eig}(-(\Delta_h+\gamma))/\pi^2$ & $\delta/\lambda=0.25$ & $0.4$ & $0.5$ & $0.6$ & $0.8$ & $1.0$ \\ \hline
+1D, $\omega=50$, $s=0$          & 0.98 & 0.80 & $-0.84$ & $-15$ & $-57$ & $-91$ \\
+1D, $\omega=50$, $s=\omega^2$   & 254 & 235 & 178 & 122 & 37 & $-20$ \\
+1D, $\omega=100$, $s=0$         & 0.99 & 0.89 & $-2.8$ & $-62$ & $-227$ & $-363$ \\
+2D, $\omega=40$, $s=0$          & 1.94 & 1.49 & $-1.3$ & $-13$ & $-44$ & $-68$ \\
+2D, $\omega=40$, $s=\omega^2$   & 164 & 144 & 100 & 60 & 1.7 & $-36$ \\ \hline
+\end{tabular}
+\end{center}
+(Order 2; the order-4 CBC results are the same to two digits.)
+The lift problem stays definite for $\delta\lesssim0.45\lambda$ with $s=0$ and $\delta\lesssim0.85\lambda$ with $s=\omega^2$, independently of $\omega$ and of the
+dimension: much less restrictive than the simple bounds, because with the smooth ramp $\gamma$ is close to $\omega^2$ only very near the boundary, where
+the eigenfunctions are small. A layer of a quarter wavelength is comfortably definite. The lift solve is then a definite variable-coefficient elliptic
+problem (suitable for multigrid), and on overset grids $d$ can be taken from the normal coordinate of the boundary-fitted grids.
+
+\subsection{Deflation results (modified Helmholtz, testbed)}
+In the testbed $\gamma_b=-\alpha^2$, so the lift operator is always definite; these runs test the exact boundary rows and the accuracy of deflation with
+right eigenvectors. Damped Jacobi, order 4, $N=20$, $N_D=4$, interior $\gamma_i=0$ ($s=0$; $s=50$ for $\alpha=0$, where $s=0$ would make the lift the solution).
+Iterations, coefficient error (\texttt{devdLift}) and error of the converged answer (\texttt{devdLiftIt}):
+\begin{center}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{|l|r|r|r|r|r|r|}
+\hline
+case & \texttt{none} & \texttt{devdLeft} & Poisson, \texttt{Lift} & Poisson, \texttt{LiftIt} & $\gamma$ ($\delta=0.2$), \texttt{Lift} & $\gamma$ ($\delta=0.2$), \texttt{LiftIt} \\ \hline
+1D \texttt{extrap}, \texttt{trig}, $\alpha=5$       & 803  & 100 & 306 ($6.3\times10^{-4}$) & 65 ($9.2\times10^{-4}$) & 488 ($3.3\times10^{-4}$) & 88 ($8.3\times10^{-4}$) \\
+1D \texttt{extrap}, \texttt{trig}, $\alpha=20$      & 96   & 55  & 90 ($7.0$)               & 59 ($10$)               & 73 ($3.3\times10^{-3}$)  & 59 ($5.6\times10^{-3}$) \\
+1D \texttt{extrap}, \texttt{gZeroFBoundary}, $\alpha=5$ & 978 & 99 & 335 ($1.6\times10^{-3}$) & 63 ($2.3\times10^{-3}$) & 373 ($3.2\times10^{-4}$) & 107 ($6.1\times10^{-4}$) \\
+2D \texttt{extrap}, \texttt{trig}, $\alpha=5$       & 1061 & 393 & 302 ($1.5\times10^{-6}$) & 294 ($1.8\times10^{-6}$) & 581 ($1.3\times10^{-4}$) & 358 ($4.3\times10^{-4}$) \\
+1D \texttt{cbc}, \texttt{trig}, $\alpha=5$          & 829  & 104 & 69 ($10^{-13}$)          & 69 ($3\times10^{-10}$)  & 92 ($3\times10^{-14}$)   & 92 ($3\times10^{-10}$) \\
+1D \texttt{cbc}, \texttt{trig}, $\alpha=20$         & 99   & 57  & 61 ($3\times10^{-11}$)   & 61 ($2\times10^{-10}$)  & 61 ($2\times10^{-14}$)   & 61 ($2\times10^{-10}$) \\
+2D \texttt{cbc}, \texttt{trig}, $\alpha=5$          & 1162 & 429 & 331 ($10^{-14}$)         & 331 ($4\times10^{-9}$)  & 395 ($6\times10^{-15}$)  & 395 ($4\times10^{-9}$) \\
+2D \texttt{cbc}, \texttt{gZeroFBoundary}, $\alpha=5$ & 1463 & 462 & 363 ($10^{-13}$)        & 363 ($5\times10^{-10}$) & 464 ($7\times10^{-14}$)  & 464 ($5\times10^{-10}$) \\ \hline
+\end{tabular}}
+\end{center}
+Grid convergence of the error of the converged answer for $\gamma$ with \texttt{devdLiftIt} (\texttt{extrap}, $\delta=0.2$):
+\begin{center}\small
+\begin{tabular}{|l|l|c|c|c|}
+\hline
+case & & $N=20$ & $N=40$ & $N=80$ \\ \hline
+1D \texttt{trig}, $\alpha=5$              & error   & $8.3\times10^{-4}$ & $3.8\times10^{-5}$ & $1.1\times10^{-6}$ \\
+                                          & trunc.\ & $5.1\times10^{-5}$ & $1.8\times10^{-6}$ & $6.0\times10^{-8}$ \\ \hline
+1D \texttt{trig}, $\alpha=20$             & error   & $5.6\times10^{-3}$ & $2.2\times10^{-4}$ & $1.1\times10^{-5}$ \\
+                                          & trunc.\ & $2.5\times10^{-5}$ & $1.3\times10^{-6}$ & $5.1\times10^{-8}$ \\ \hline
+1D \texttt{gZeroFBoundary}, $\alpha=5$    & error   & $6.1\times10^{-4}$ & $8.1\times10^{-5}$ & $2.3\times10^{-6}$ \\
+                                          & trunc.\ & $5.6\times10^{-6}$ & $1.6\times10^{-7}$ & $8.0\times10^{-9}$ \\ \hline
+2D \texttt{trig}, $\alpha=5$              & error   & $4.3\times10^{-4}$ & $2.8\times10^{-5}$ & \\
+                                          & trunc.\ & $4.7\times10^{-5}$ & $1.8\times10^{-6}$ & \\ \hline
+\end{tabular}
+\end{center}
+
+\begin{enumerate}
+  \item \textbf{Exact boundary rows in one solve.} The remainder's boundary data are zero to round-off ($|\tilde{\Gv}|\le10^{-10}$, relative to CBC2 data
+    of order $10^5$) for all $\delta$.
+  \item \textbf{Symmetric operator (\texttt{cbc})}: the $\gamma$ lift is exact (coefficient errors $10^{-14}$), like the Poisson chain, with slightly more iterations
+    (less head start).
+  \item \textbf{Non-symmetric operator (\texttt{extrap})}: right eigenvectors give truncation-level coefficient errors. The $\gamma$ lift remains well behaved where
+    the unshifted Poisson chain blows up ($\alpha=20$: $3.3\times10^{-3}$ instead of $7$), but in 2D at $\alpha=5$ it is less accurate than the Poisson chain
+    ($1.3\times10^{-4}$ instead of $1.5\times10^{-6}$). The remainder forcing $\tilde f=\eta U_g$ is of size $\alpha^2U_g$ in the interior and rises
+    steeply across the layer, while the Poisson chain's remainder forcing $\kappa u_2$ is small and smooth.
+  \item \textbf{With deflation of the iterate} the error of the answer converges at about the order of the scheme (4.4--5), but on these grids it is 10--300 times
+    the truncation error. Making $\eta$ vanish to higher order at the boundary, or a smoother or wider ramp, may reduce this (not tried).
+\end{enumerate}
+
+% ------------------------------------------------------------------------------------------
+\section{Lifts combined with deflation of the iterate}\label{sec:liftIt}
+
+Experience with cgWave is that direct deflation converges well, also on overset grids where the eigenvectors are only approximate and the operator
+is not symmetric, when both the forcing and the iterate are deflated, provided the forcing is very small at the boundary; the solution is then
+accurate to the truncation error. The testbed shows the same behaviour (\texttt{devdIt} for the \texttt{gaussian} control with \texttt{extrap}).
+
+\paragraph{Why it works.} With $P=I-\sum_m\phi_m(\phi_m,\cdot)_h$, the deflated iteration is $v\leftarrow P\,\Pi(v)$. The operator $PS$ annihilates the
+deflated modes and has (approximately) the remaining eigenvalues of $S$, so it converges at the deflated rate even when the $\phi_m$ are not
+orthogonal (non-symmetric operator) or are only approximate eigenvectors. Its fixed point is not the solution of the deflated problem, however:
+the components that $P$ removes at each step are lost, and the error is about the error in the deflation coefficients $c_m$.
+With $g\ne0$, or $f\ne0$ in the CBC rows, these coefficients are $O(1)$ wrong and so is the answer.
+
+\paragraph{The combination.} A lift removes the boundary data, and deflating the iterate removes the need for exact (left) eigenvectors.
+Option \texttt{-methods=devdLiftIt} combines the two (Algorithm~\ref{alg:testbedDeflation} with a lift and deflation of the iterate).
+
+\subsection{Results}
+
+Damped Jacobi, $N=20$, $N_D=4$, order 4 with \texttt{extrap} unless noted; iterations and, in brackets, the error $|u-U_{\rm ref}|$ of the converged answer.
+Methods without a lift, and with the zero lift:
+\begin{center}\small
+\begin{tabular}{|l|c|r|r|r|}
+\hline
+case & \shortstack{trunc.\\ err.} & \texttt{devdLeft} & \texttt{devdIt} & \shortstack{zero lift,\\ \texttt{devdLiftIt}} \\ \hline
+1D, \texttt{trig} & $5.9\times10^{-5}$ & 108 ($7\times10^{-10}$) & 108 ($0.98$) & 108 ($0.25$) \\
+1D, \texttt{gZeroFBoundary} & $7.4\times10^{-6}$ & 107 ($3\times10^{-11}$) & 107 ($3.2\times10^{-3}$) & 107 ($3.2\times10^{-3}$) \\
+1D, \texttt{trig}, $\alpha=5$ & $5.1\times10^{-5}$ & 100 ($7\times10^{-10}$) & 100 ($0.50$) & 100 ($0.13$) \\
+2D, \texttt{trig}, $\alpha=5$ & $4.7\times10^{-5}$ & 393 ($2\times10^{-8}$) & 393 ($0.26$) & 393 ($6.4\times10^{-2}$) \\
+1D, \texttt{gZeroFBoundary}, \texttt{cbc} & $4.0\times10^{-6}$ & 107 ($3\times10^{-11}$) & 107 ($3.1\times10^{-3}$) & 107 ($3\times10^{-11}$) \\
+1D, \texttt{trig}, o2, coarse eigs. & $7.2\times10^{-3}$ & 1620 ($2.6\times10^{-2}$) & 94 ($0.97$) & 94 ($5.4\times10^{-2}$) \\
+1D, \texttt{trig}, coarse eigs. & $5.9\times10^{-5}$ & 2760 ($5\times10^{-2}$) & 108 ($0.98$) & 108 ($0.24$) \\
+\hline
+\end{tabular}
+\end{center}
+Smooth lifts:
+\begin{center}\small
+\begin{tabular}{|l|c|r|r|r|}
+\hline
+case & \shortstack{trunc.\\ err.} & \shortstack{compatible,\\ \texttt{devdLiftIt}} & \shortstack{Poisson,\\ \texttt{devdLift}} & \shortstack{Poisson,\\ \texttt{devdLiftIt}} \\ \hline
+1D, \texttt{trig} & $5.9\times10^{-5}$ & 68 ($2.4\times10^{-4}$) & -- & -- \\
+1D, \texttt{gZeroFBoundary} & $7.4\times10^{-6}$ & 75 ($1.3\times10^{-5}$) & -- & -- \\
+1D, \texttt{trig}, $\alpha=5$ & $5.1\times10^{-5}$ & 63 ($6.4\times10^{-4}$) & 306 ($6\times10^{-9}$) & 65 ($9.2\times10^{-4}$) \\
+2D, \texttt{trig}, $\alpha=5$ & $4.7\times10^{-5}$ & -- & 302 ($5\times10^{-8}$) & 294 ($1.8\times10^{-6}$) \\
+1D, \texttt{gZeroFBoundary}, \texttt{cbc} & $4.0\times10^{-6}$ & 75 ($3\times10^{-11}$) & -- & -- \\
+1D, \texttt{trig}, o2, coarse eigs. & $7.2\times10^{-3}$ & 63 ($4.5\times10^{-2}$) & -- & -- \\
+1D, \texttt{trig}, coarse eigs. & $5.9\times10^{-5}$ & 67 ($2.9\times10^{-3}$) & -- & -- \\
+\hline
+\end{tabular}
+\end{center}
+(For $\alpha=0$ the Poisson lift is the solution itself; the compatible lift is 1D only.)
+
+Convergence with grid refinement of the error $|u-U_{\rm ref}|$ of the converged answer (\texttt{devdIt} with the Gaussian, \texttt{devdLiftIt} otherwise),
+with the truncation error $|U_{\rm ref}-u_e|$ for comparison:
+\begin{center}\small
+\begin{tabular}{|l|l|c|c|c|}
+\hline
+case & & $N=20$ & $N=40$ & $N=80$ \\ \hline
+1D \texttt{gaussian}, \texttt{devdIt}               & error & $3.3\times10^{-6}$ & $1.6\times10^{-7}$ & $5.4\times10^{-9}$ \\ \hline
+1D \texttt{trig}, compatible lift                   & error & $2.4\times10^{-4}$ & $9.7\times10^{-6}$ & $3.2\times10^{-7}$ \\
+                                                    & trunc.\ & $5.9\times10^{-5}$ & $1.9\times10^{-6}$ & $1.6\times10^{-7}$ \\ \hline
+1D \texttt{gZeroFBoundary}, compatible lift         & error & $1.3\times10^{-5}$ & $6.3\times10^{-7}$ & $2.2\times10^{-8}$ \\
+                                                    & trunc.\ & $7.4\times10^{-6}$ & $2.7\times10^{-7}$ & $1.6\times10^{-8}$ \\ \hline
+1D \texttt{trig}, $\alpha=5$, Poisson lift          & error & $9.2\times10^{-4}$ & $3.7\times10^{-5}$ & $1.2\times10^{-6}$ \\
+                                                    & trunc.\ & $5.1\times10^{-5}$ & $1.8\times10^{-6}$ & $6.0\times10^{-8}$ \\ \hline
+1D \texttt{trig}, zero lift                         & error & $0.25$ & $0.25$ & $0.25$ \\ \hline
+2D \texttt{trig}, $\alpha=5$, Poisson lift          & error & $1.8\times10^{-6}$ & $1.7\times10^{-7}$ & \\
+                                                    & trunc.\ & $4.7\times10^{-5}$ & $1.8\times10^{-6}$ & \\ \hline
+2D \texttt{gaussian}, \texttt{devdIt}               & error & $9.7\times10^{-8}$ & $1.4\times10^{-9}$ & \\ \hline
+\end{tabular}
+\end{center}
+All runs are with order 4 and \texttt{extrap} (non-symmetric reduced operator), $N_D=4$.
+
+\begin{enumerate}
+  \item \textbf{Deflating the iterate always gives the deflated rate}, also with the non-symmetric operator and with coarse-grid eigenvectors,
+    where \texttt{devdLeft} is slow (1620 and 2760 iterations) because its coefficients are inaccurate.
+  \item \textbf{The error of the answer is set by the coefficient error.} Without a lift ($g\ne0$) it is $O(1)$. With the zero lift it is still $O(1)$
+    with a non-symmetric operator ($0.25$), and it does not decrease with grid refinement: the zero lift's forcing is concentrated next to the boundary,
+    where the left and right eigenvectors differ.
+  \item \textbf{With a smooth lift (compatible or Poisson) the error converges at the order of the scheme}, about 4.5--5 here, so the answer is
+    accurate to the truncation error as $h\rightarrow0$. In 1D the error is 1 to 20 times the truncation error on these coarse grids; in 2D it is
+    below the truncation error. This reproduces the cgWave experience, here with inhomogeneous boundary data.
+  \item \textbf{With CBCs (symmetric operator)} the zero lift is already exact, and deflating the iterate changes nothing.
+  \item \textbf{Coarse-grid eigenvectors}: deflating the iterate keeps the deflated rate; the error is then set by the accuracy of the eigenvectors
+    ($3\times10^{-3}$ to $5\times10^{-2}$ here, with $N/2=10$ coarse cells), so the coarse eigenvectors must be well resolved.
+\end{enumerate}
+
+\paragraph{Implication for cgWave.} For inhomogeneous boundary conditions on overset grids, the practical direct-deflation method is a smooth lift
+(the shifted Poisson lifts) plus deflation of both the forcing and the iterate: it converges at the deflated rate and is accurate to the truncation error,
+without left eigenvectors. For accuracy to round-off, AGMRES is still needed.
+
+% ------------------------------------------------------------------------------------------
+\section{The 2D unit square}\label{sec:phase3}
+
+\subsection{Discretization}
+The 2D discretization is described in Section~\ref{sec:discretization}; the test problems are the tensor-product versions of Section~\ref{sec:testProblems}.
+The truncation errors converge at the expected rates (order 2: rate 2.0; order 4 with \texttt{cbc}: 4.0; with \texttt{extrap}: about 4.7 between $N=20$ and $40$),
+for $\alpha=0$ and $\alpha=5$.
+
+\paragraph{Repeated eigenvalues.} In 2D the Laplacian on the square has repeated eigenvalues (for example $\lambda^2=5\pi^2$ for the modes $(1,2)$ and $(2,1)$).
+Two things are needed:
+\begin{itemize}
+  \item The deflation set must contain complete clusters; \texttt{numDeflate} is increased automatically when it would split a cluster.
+  \item The eigenvectors must be orthonormalized within each cluster. With \texttt{cbc} the reduced operator is symmetric only to round-off
+    ($\|A_r-A_r^T\|/\|A_r\|\approx10^{-19}$), so \texttt{eig} uses the non-symmetric algorithm and returns a non-orthogonal basis of each repeated eigenspace.
+    Projecting with that basis gave coefficient errors of $2\times10^{-2}$ for the zero lift and elimination, and the rate stalled at $0.984$
+    (between the undeflated $0.993$ and the deflated $0.967$). After orthonormalizing within clusters (and computing the left eigenvectors as the
+    columns of $V^{-T}$, which are biorthogonal to $V$ also within clusters) the results agree with the left-eigenvector deflation.
+    The same issue will arise in cgwh for repeated or nearly repeated eigenvalues, which is related to the cluster completion of the grouped $AW$.
+\end{itemize}
+
+\subsection{Results}
+
+Damped Jacobi, $N=20$, $N_D=4$ (the modes $(1,1)$, $(1,2)$, $(2,1)$, $(2,2)$), tolerance $10^{-10}$, iteration counts and, in brackets, coefficient errors:
+\begin{center}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{|l|l|c|r|r|r|r|r|r|}
+\hline
+order & problem & $\rho$ (none, deflated) & \texttt{none} & \texttt{devd} & \texttt{devdIt} & \texttt{devdLeft} & \texttt{devdLift} & \texttt{elim} \\ \hline
+2                 & \texttt{trig}           & 0.9918, 0.9596 & 2048 & 2034 ($0.14$) & 436 ($0.42^*$) & 436 & 436 & 436 \\
+2                 & \texttt{gaussian}       & 0.9918, 0.9596 & 2593 & 511 & 511 & 511 & 511 & 510 \\
+4, \texttt{cbc}    & \texttt{trig}           & 0.9934, 0.9671 & 2488 & 2473 ($0.14$) & 527 ($0.42^*$) & 527 & 527 & 524 \\
+4, \texttt{cbc}    & \texttt{gZeroFBoundary} & 0.9934, 0.9671 & 3172 & 2101 ($1.5\times10^{-3}$) & 569 ($5.3\times10^{-3*}$) & 569 & 569 & 567 \\
+4, \texttt{extrap} & \texttt{trig}           & 0.9934, 0.9671 & 2260 & 2247 ($0.14$) & 482 ($0.42^*$) & 482 & 2040 ($3.6\times10^{-2}$) & 2037 \\
+4, \texttt{extrap} & \texttt{gaussian}       & 0.9934, 0.9671 & 3239 & 1806 ($1.2\times10^{-7}$) & 631 ($9.7\times10^{-8*}$) & 631 & 1806 & 1802 \\ \hline
+\end{tabular}}
+\end{center}
+${}^*$For \texttt{devdIt} the number in brackets is the error $|u-U_{\rm ref}|$ of the converged answer.
+Modified Helmholtz, $\alpha=5$, order 4 (\texttt{devdLift} with the lift shown):
+\begin{center}
+\begin{tabular}{|l|l|r|r|r|}
+\hline
+ghost rows & lift & \texttt{none} & \texttt{devdLeft} & \texttt{devdLift} \\ \hline
+\texttt{cbc}    & \texttt{poisson1} & 1162 & 429 & 746 ($3.9\times10^{-4}$) \\
+\texttt{cbc}    & \texttt{poisson}  &      &     & 331 ($1.3\times10^{-14}$) \\
+\texttt{extrap} & \texttt{poisson}  & 1061 & 393 & 302 ($1.5\times10^{-6}$) \\ \hline
+\end{tabular}
+\end{center}
+GMRES and AGMRES, $N=40$, $N_D=10$:
+\begin{center}
+\begin{tabular}{|l|r|r|r|r|r|r|}
+\hline
+discretization & \texttt{none} & \texttt{devd} & \texttt{devdLeft} & \texttt{devdLift} & \texttt{elim} & \texttt{agmres} \\ \hline
+order 2                 & 128 & 128 & 78 & 78  & 78  & 78 \\
+order 4, \texttt{cbc}    & 146 & 146 & 89 & 89  & 88  & 89 \\
+order 4, \texttt{extrap} & 140 & 140 & 83 & 139 & 138 & 83 \\ \hline
+\end{tabular}
+\end{center}
+
+\begin{figure}[htb]
+\begin{center}
+\includegraphics[width=7.5cm]{../fig/gZeroFBoundaryjacobiN20ND4Sq2dO4cbcResiduals}\quad
+\includegraphics[width=7.5cm]{../fig/trigjacobiN20ND4Sq2dO4extrapResiduals}
+\end{center}
+\caption{Unit square, order 4, damped Jacobi, $N=20$, $N_D=4$. Left: \texttt{gZeroFBoundary} with \texttt{cbc}.
+Right: \texttt{trig} with \texttt{extrap} (non-symmetric reduced operator).}
+\label{fig:phase3}
+\end{figure}
+
+\begin{enumerate}
+  \item \textbf{The 1D conclusions carry over to 2D.} Plain DEVD fails when $g\ne0$, or when $f\ne0$ in the CBC rows (\texttt{gZeroFBoundary} with \texttt{cbc});
+    deflating the iterate converges at the deflated rate but to a wrong answer (or, for the Gaussian with \texttt{extrap}, to an answer accurate to
+    $10^{-7}$); left eigenvectors, the zero lift and elimination are equivalent and reach the predicted rate
+    whenever the reduced operator is symmetric.
+  \item \textbf{With CBCs the 2D reduced operator is symmetric} (to round-off), as in 1D, so the zero lift and elimination are exact.
+  \item \textbf{With extrapolated ghost points it is not symmetric} ($\|A_r-A_r^T\|/\|A_r\|=0.18$), and only left eigenvectors (or AGMRES) work.
+    The Gaussian control again shows a truncation-level floor ($1.2\times10^{-7}$ here).
+  \item \textbf{The Poisson lifts} behave as in 1D: the full chain is exact with \texttt{cbc} (331 iterations, fewer than \texttt{devdLeft} because of the head start)
+    and the single solve is not; with \texttt{extrap} the chain gives a truncation-level coefficient error ($1.5\times10^{-6}$).
+  \item \textbf{GMRES comparisons are meaningful in 2D} (in 1D plain GMRES takes about $N$ iterations). Deflating 10 modes reduces GMRES from 128--146 to 78--89 iterations for left eigenvectors and AGMRES;
+    the zero lift and elimination match them with \texttt{cbc} but not with \texttt{extrap}.
+\end{enumerate}
+
+% ------------------------------------------------------------------------------------------
+\section{Indefinite $\gamma$ lifts: deflating or dropping bad modes}\label{sec:gammaIndefinite}
+
+\subsection{Ideas}
+If the layer is too wide, the lift operator $\Delta_h+\gamma$ for Helmholtz has a few non-negative eigenvalues of $\Delta_h+\gamma$
+(non-positive eigenvalues of $-(\Delta_h+\gamma)$, ``bad modes''). Options:
+\begin{itemize}
+  \item \textbf{Krylov or multigrid with GMRES.} GMRES costs about one extra iteration per isolated eigenvalue on the wrong side, so a few bad modes do little harm;
+    the danger is an eigenvalue near zero, which amplifies the lift by about $1/\mu$. Plain multigrid typically fails for indefinite problems
+    (the coarse-grid correction misrepresents the modes near zero); remedies are a coarse-space (deflation) correction with the bad modes,
+    or multigrid as a preconditioner for GMRES.
+  \item \textbf{Deflate the bad modes} $(\phi_b,\mu_b)$ of the lift operator from its forcing and solve the remaining definite problem.
+  \item \textbf{Drop the bad modes and do not inflate.} The lift does not have to solve its equation accurately. It needs only
+    (a) to satisfy the true boundary and ghost rows exactly, and (b) a remainder forcing $\tilde f=f-A_IU_g$ that is smooth and compatible at the boundary.
+    Changing $U_g$ by any $e$ that satisfies the homogeneous rows changes $\tilde f$ by $-(\Delta_h+\omega^2)e$, which the remainder solution absorbs exactly
+    ($\tilde U\rightarrow\tilde U+e$); the homogeneous rows give $e=\Delta e=\Delta^2e=0$ on the boundary, so this forcing and its Laplacian also vanish there.
+    The eigenvectors of the lift operator satisfy the homogeneous rows, so the bad modes can simply be removed from the lift's forcing and never put back;
+    they are then left to the main problem (where the WaveHoltz deflation or the Krylov method deals with them).
+  \item \textbf{Partial solves.} For the same reason a lift solve stopped early (a few multigrid or GMRES iterations) is a valid lift, as long as the
+    boundary and ghost values are set from the true rows.
+\end{itemize}
+How many bad modes? Just past the definite range they appear one at a time and are trapped in the boundary layer; for a layer much wider than the definite range
+their number grows with the size of the layer in wavelengths (roughly the boundary length times $\delta$ times $\omega^{d-1}$). The practical recipe is to choose
+$\delta$ inside the definite range, with deflating or dropping the few bad modes as a safety net.
+
+\subsection{Test}
+The routine \texttt{src/gammaLiftHelmholtz.m} solves the Helmholtz problem $\Delta u+\omega^2u=f$ (option \texttt{-omega}; the testbed's coefficient is
+$\alpha^2-\omega^2$) and computes the $\gamma$ lift ($\gamma_b=\omega^2$) in several ways: a direct solve, GMRES stopped after 20 iterations (a partial lift),
+and, when there are bad modes ($\mu\le\frac12\mu_1(-\Delta_h)$), dropping them from the forcing (direct or 20 GMRES iterations), without inflation.
+For each lift it reports the remainder boundary data $|\tilde{\Gv}|/|\Gv|$, $\max|U_g|$, the ratio of $\max|\tilde f|$ within $2h$ of the boundary to $\max|\tilde f|$,
+and the error of the right-eigenvector deflation coefficients of the main problem for the $N_D=4$ modes nearest resonance, relative to $\max|c|$.
+Problem \texttt{trig}, order 4. (In 1D unpreconditioned GMRES needs about $N$ iterations whatever the tolerance, since the forcing is concentrated
+near the boundary and each Krylov vector reaches one more point into the interior; the 20-iteration lift is therefore far from converged.)
+
+1D, $N=200$, $\omega=50$ (20 points per wavelength), \texttt{extrap} (non-symmetric), $s=0$:
+\begin{center}\small
+\begin{tabular}{|c|c|l|c|c|c|}
+\hline
+$\delta/\lambda$ & bad modes ($\min\mu$) & lift & $\max|U_g|$ & near-bdy $|\tilde f|$ ratio & rel.\ coeff.\ error \\ \hline
+--   & --          & zero lift          & 0.96 & 1.0 & 12 \\ \hline
+0.25 & 0 (9.6)     & direct             & 180  & $9.2\times10^{-3}$ & 0.13 \\
+     &             & GMRES 20 its       & 12   & $2.8\times10^{-2}$ & 0.11 \\ \hline
+0.5  & 2 ($-8.2$)  & direct             & 650  & $1.4\times10^{-2}$ & $1.1\times10^{-2}$ \\
+     &             & GMRES 20 its       & 7.5  & $5.8\times10^{-2}$ & $5.1\times10^{-2}$ \\
+     &             & drop 2, direct     & 58   & $1.2\times10^{-2}$ & $1.5\times10^{-3}$ \\
+     &             & drop 2, GMRES 20   & 6.8  & $7.0\times10^{-2}$ & $9.8\times10^{-3}$ \\ \hline
+0.7  & 2 ($-356$)  & direct             & 140  & $9.4\times10^{-4}$ & $2.5\times10^{-3}$ \\
+     &             & drop 2, direct     & 140  & $3.1\times10^{-3}$ & $1.7\times10^{-3}$ \\ \hline
+1.0  & 2 ($-893$)  & direct             & 150  & $2.7\times10^{-4}$ & $6.0\times10^{-4}$ \\
+     &             & GMRES 20 its       & 1.5  & $0.15$             & $1.9\times10^{-2}$ \\
+     &             & drop 2, direct     & 150  & $2.3\times10^{-3}$ & $6.9\times10^{-4}$ \\ \hline
+\end{tabular}
+\end{center}
+With $s=\omega^2$ the lift stays $O(1)$ ($\max|U_g|\approx1$) and definite up to $\delta=0.7\lambda$; the coefficient errors are similar
+($6\times10^{-2}$, $1.4\times10^{-2}$, $6.5\times10^{-3}$, $2.4\times10^{-3}$ for $\delta/\lambda=0.25,0.5,0.7,1$, direct solves).
+
+2D, $N=60$, $\omega=20$ (19 points per wavelength), $s=0$: with \texttt{extrap} the relative coefficient errors are 20 (zero lift), 0.10 ($\delta=0.25\lambda$, definite),
+$5.3\times10^{-2}$ ($0.5\lambda$, 1 non-positive eigenvalue) and $3.0\times10^{-2}$ ($0.7\lambda$, 8 non-positive; dropping them: $3.9\times10^{-2}$);
+with \texttt{cbc} all lifts, including the indefinite, partial and dropped ones, give coefficient errors of $10^{-10}$--$10^{-11}$.
+
+\subsection{Findings}
+\begin{enumerate}
+  \item \textbf{The remainder rows are exact for every variant}: indefinite lift operators, partial (20-iteration) solves and dropped bad modes all give
+    $|\tilde{\Gv}|/|\Gv|\approx10^{-15}$ (\texttt{extrap}) or $10^{-11}$ (\texttt{cbc}, round-off relative to the large CBC2 rows). So a lift never needs to be solved accurately
+    or to be definite to give a valid remainder problem.
+  \item \textbf{Symmetric operator (\texttt{cbc})}: the deflation coefficients are exact whatever the lift; its accuracy and definiteness do not matter.
+  \item \textbf{Non-symmetric operator (\texttt{extrap})}: the lift's job is to make $\tilde f$ small near the boundary, and the coefficient error follows the near-boundary
+    ratio. Any $\gamma$ lift is much better than the zero lift (relative errors $10^{-1}$--$10^{-4}$ instead of 12--20).
+    Wider layers are better ($0.13\rightarrow6\times10^{-4}$ from $\delta=0.25\lambda$ to $\lambda$ in 1D), because $\eta$ then vanishes gradually; this is where the lift
+    becomes indefinite.
+  \item \textbf{Dropping the bad modes} helps when a lift eigenvalue is near zero: at $\delta=0.5\lambda$ ($\min\mu=-8$) it reduces $\max|U_g|$ from 650 to 58 and the
+    coefficient error from $1.1\times10^{-2}$ to $1.5\times10^{-3}$. When the bad eigenvalues are far from zero ($\delta\ge0.7\lambda$) the indefinite lift is harmless
+    and dropping makes little difference.
+  \item \textbf{Partial solves} give valid lifts but larger $\tilde f$ near the boundary, so larger coefficient errors ($10^{-2}$--$10^{-1}$ after 20 unpreconditioned GMRES iterations).
+    A loose lift solve should be accurate near the boundary (a few multigrid cycles would be the natural choice).
+\end{enumerate}
+
+% ------------------------------------------------------------------------------------------
+\section{Local lifts}\label{sec:localLift}
+
+\subsection{Ideas}
+In a large overset grid computation the inhomogeneous boundary conditions may be on only one or a few boundaries. Since a lift needs only
+(a) to satisfy the true boundary and ghost rows exactly and (b) to give a remainder forcing that is smooth and compatible near the boundaries with data
+(Section~\ref{sec:gammaIndefinite}), it can be computed locally:
+\begin{itemize}
+  \item For each boundary with nonzero data, solve the lift equation in a region $R$ next to it (a layer of width $w$, or the boundary-fitted component grid),
+    with the true boundary rows and data on the real boundary and $U=0$ beyond the inner edge of $R$; extend by zero.
+    Boundaries with homogeneous data need no lift, except that with CBCs the ghost rows carry $f$, $\Delta f$, \dots, so a boundary also needs a lift
+    if the forcing is not small there.
+  \item \textbf{Local $\gamma$ lift}: the $\gamma$ lift solved only in $R$. Near the boundary $\tilde f=\eta U_g=O(d^3)$; at the inner edge there is an interior
+    ``edge source'' (a jump in the normal derivative of $U_g$).
+  \item \textbf{Local Helmholtz lift}: solve the true Helmholtz equation in $R$ ($\gamma=\omega^2$ throughout). Then $\tilde f=0$ \textsl{exactly} in $R$
+    (wherever the stencil lies in $R$), not just $O(d^3)$, and $\tilde f$ is nonzero only at the inner edge.
+  \item \textbf{Cutoff}: optionally multiply the local lift by a smooth cutoff $\chi_c$ ($\chi_c=1$ for $d\le w/2$, ramping to 0 at $d=w$) to smooth the edge source.
+  \item \textbf{Definiteness}: a layer of width $w$ with Dirichlet conditions on both sides has smallest eigenvalue about $(\pi/w)^2$, so the local Helmholtz problem is definite
+    for $w\lesssim\lambda/2$; the local $\gamma$ problem is better still. Even when a thicker layer is indefinite the problem is small
+    (about the boundary size times a few cells), so a sparse direct solve is cheap and its factorization can be reused for all right-hand sides at the same $\omega$;
+    near-zero local eigenvalues are cheap to find and drop.
+  \item \textbf{Overset grids}: if the interpolation equations are applied like boundary rows (as in cgWave), the lift must satisfy them too; the homogeneous
+    interpolation equations hold trivially if $R$ ends before the interpolation points and their donors.
+\end{itemize}
+
+\subsection{Test}
+The routine \texttt{src/localLiftHelmholtz.m} compares, for the Helmholtz problem (order 4), the zero lift, the global $\gamma$ lift ($\delta=w$, $s=0$),
+the local $\gamma$ lift, and the local Helmholtz lift, each with and without the cutoff, for layer widths $w=0.25\lambda$, $0.5\lambda$ and $\lambda$.
+\texttt{-sides=all} uses layers next to every boundary; \texttt{-sides=left} only next to $x=x_a$, with the problem \texttt{oneSide} (Section~\ref{sec:testProblems}),
+$u=e^{-20x}$ in 1D and $u=e^{-20x}e^{-64(y-1/2)^2}$ in 2D, whose data and forcing are negligible on the other boundaries.
+It reports the size of $R$, the smallest eigenvalue of the local operator, the remainder boundary data, and the error of the right-eigenvector deflation
+coefficients (the $N_D=4$ modes nearest resonance) divided by $\max|U_{\rm ref}|$, which is the equivalent error in the solution.
+1D: $N=200$, $\omega=50$ (25 points per wavelength); 2D: $N=60$, $\omega=20$ (19 points per wavelength).
+
+\medskip\noindent Equivalent solution error of the right-eigenvector deflation coefficients, \texttt{extrap} (non-symmetric operator),
+with the size $n$ of the local problem (the global problem has 199 unknowns in 1D and 3481 in 2D):
+\begin{center}\small
+\begin{tabular}{|l|c|c|c|c|c|c|}
+\hline
+case & $w/\lambda$ & $n$ & global $\gamma$ & local $\gamma$ & local Helmholtz & local Helmholtz, cutoff \\ \hline
+1D \texttt{trig}, all sides   & --   &      & \multicolumn{4}{c|}{zero lift: $0.44$} \\
+                              & 0.25 & 12   & $1.3\times10^{-2}$ & $8.3\times10^{-4}$ & $4.2\times10^{-7}$ & $2.1\times10^{-3}$ \\
+                              & 0.5  & 24   & $0.30$             & $4.6\times10^{-4}$ & $7.5\times10^{-6}$ & $6.8\times10^{-6}$ \\
+                              & 1    & 50   & $7.9\times10^{-4}$ & $1.7\times10^{-4}$ & $6.4\times10^{-6}$ & $4.6\times10^{-6}$ \\ \hline
+1D \texttt{oneSide}, left     & --   &      & \multicolumn{4}{c|}{zero lift: $0.66$} \\
+                              & 0.25 & 6    & $2.8\times10^{-3}$ & $1.2\times10^{-3}$ & $2.9\times10^{-7}$ & $7.0\times10^{-3}$ \\
+                              & 0.5  & 12   & $3.8\times10^{-2}$ & $2.5\times10^{-4}$ & $2.5\times10^{-6}$ & $2.3\times10^{-6}$ \\
+                              & 1    & 25   & $6.5\times10^{-5}$ & $4.6\times10^{-5}$ & $6.1\times10^{-7}$ & $4.5\times10^{-7}$ \\ \hline
+2D \texttt{trig}, all sides   & --   &      & \multicolumn{4}{c|}{zero lift: $0.84$} \\
+                              & 0.25 & 880  & $6.3\times10^{-3}$ & $5.0\times10^{-3}$ & $1.1\times10^{-3}$ & $2.3\times10^{-2}$ \\
+                              & 0.5  & 1800 & $2.7\times10^{-2}$ & $3.3\times10^{-3}$ & $1.6\times10^{-2}$ & $9.0\times10^{-2}$ \\
+                              & 1    & 2952 & $1.9\times10^{-3}$ & $3.7\times10^{-3}$ & $1.3\times10^{-2}$ & $0.12$ \\ \hline
+2D \texttt{oneSide}, left     & --   &      & \multicolumn{4}{c|}{zero lift: $0.10$} \\
+                              & 0.25 & 236  & $6.4\times10^{-4}$ & $6.8\times10^{-4}$ & $1.0\times10^{-4}$ & $2.4\times10^{-3}$ \\
+                              & 0.5  & 531  & $1.9\times10^{-4}$ & $8.6\times10^{-5}$ & $3.0\times10^{-5}$ & $7.5\times10^{-5}$ \\
+                              & 1    & 1062 & $7.0\times10^{-6}$ & $2.4\times10^{-5}$ & $7.6\times10^{-7}$ & $6.8\times10^{-6}$ \\ \hline
+\end{tabular}
+\end{center}
+Smallest eigenvalue of the local operator (definite if positive): local Helmholtz, 1D: $5.7\times10^3$, $-136$, $-1.9\times10^3$ for $w/\lambda=0.25,0.5,1$;
+2D all sides: $984$, $-64$, $-312$; 2D one side: $1.1\times10^3$, $-29$, $-291$. The local $\gamma$ operator is definite up to $w=0.5\lambda$.
+With \texttt{cbc} (symmetric operator) all lifts give coefficient errors of $10^{-13}$--$10^{-15}$, and the remainder rows are exact
+($|\tilde{\Gv}|/|\Gv|\le10^{-12}$) for every lift.
+
+\subsection{Findings}
+\begin{enumerate}
+  \item \textbf{Local lifts are valid and small}: the remainder rows are exact, and the local problems have 3--30\% of the unknowns here
+    (much less in a large overset grid, where the layer is a thin region next to a few boundaries).
+  \item \textbf{The local Helmholtz lift is the most accurate} with the non-symmetric operator in 1D and for the one-sided 2D problem: equivalent solution errors
+    of $3\times10^{-7}$--$10^{-4}$, compared with $7\times10^{-6}$--$4\times10^{-2}$ for the global $\gamma$ lift and $0.1$--$0.7$ for the zero lift.
+    It makes $\tilde f$ exactly zero next to the boundary, where the left and right eigenvectors differ; the remaining edge source is in the interior.
+  \item \textbf{The cutoff is not needed}, and hurts in thin layers ($w=0.25\lambda$), where its transition is steep and close to the boundary.
+    Extending the local lift by zero is enough.
+  \item \textbf{Indefinite local problems} are harmless when solved directly, unless a local eigenvalue is near zero: in 2D with layers on all four sides,
+    $w=0.5\lambda$ and $\lambda$ give local Helmholtz problems with eigenvalues near zero, the lift is amplified ($\max|U_g|=82$ and $25$), and the error
+    rises to $10^{-2}$; the thin definite layer ($w=0.25\lambda$) or the local $\gamma$ lift avoid this (or the near-zero local modes can be dropped).
+  \item \textbf{Recommendation}: for each boundary with data, solve the true Helmholtz equation (or the $\gamma$ lift) in a thin layer (a quarter wavelength,
+    or the boundary-fitted grid if it is thin) with $U=0$ at its inner edge, by a sparse direct solve, and extend by zero; drop near-zero local modes if the layer
+    must be thicker. Combined with deflation of the forcing and the iterate (Section~\ref{sec:liftIt}) this should give fast, truncation-accurate direct deflation
+    on overset grids with inhomogeneous boundary conditions.
+\end{enumerate}
+
+% ------------------------------------------------------------------------------------------
+\section{AGMRES with and without a lift}\label{sec:agmresLift}
+
+Does AGMRES converge at the same rate with and without the fixes for inhomogeneous boundary conditions? Method \texttt{agmresLift} applies a lift
+and then AGMRES to the remainder problem (homogeneous boundary rows); \texttt{agmres} applies AGMRES to the original problem. GMRES, tolerance $10^{-10}$,
+1D: $N=100$, $N_D=6$; 2D: $N=40$, $N_D=10$; discrete eigenvectors; iterations and, in brackets, the asymptotic rate.
+\begin{center}\small
+\begin{tabular}{|l|l|r|r|r|r|}
+\hline
+discretization & problem & GMRES & \texttt{devdLeft} & \texttt{agmres} & \texttt{agmresLift} (zero lift) \\ \hline
+1D, order 2            & \texttt{trig}           & 100 & 74 (0.658) & 74 (0.658) & 74 (0.657) \\
+1D, order 4, \texttt{cbc}    & \texttt{trig}           & 101 & 85 (0.690) & 85 (0.690) & 85 (0.690) \\
+1D, order 4, \texttt{cbc1}   & \texttt{trig}           & 101 & 85 (0.700) & 85 (0.700) & 85 (0.700) \\
+1D, order 4, \texttt{extrap} & \texttt{trig}           & 101 & 84 (0.709) & 84 (0.709) & 84 (0.709) \\
+1D, order 4, \texttt{extrap} & \texttt{gZeroFBoundary} & 100 & 85 (0.666) & 85 (0.666) & 85 (0.666) \\ \hline
+2D, order 2            & \texttt{trig}           & 128 & 78 (0.760) & 78 (0.760) & 78 (0.760) \\
+2D, order 4, \texttt{cbc}    & \texttt{trig}           & 146 & 89 (0.791) & 89 (0.791) & 89 (0.791) \\
+2D, order 4, \texttt{cbc}    & \texttt{gZeroFBoundary} & 139 & 83 (0.799) & 83 (0.799) & 83 (0.799) \\
+2D, order 4, \texttt{cbc1}   & \texttt{trig}           & 148 & 91 (0.799) & 91 (0.799) & 91 (0.799) \\
+2D, order 4, \texttt{extrap} & \texttt{trig}           & 140 & 83 (0.765) & 83 (0.765) & 83 (0.765) \\
+2D, order 4, \texttt{extrap} & \texttt{gZeroFBoundary} & 142 & 86 (0.811) & 86 (0.811) & 86 (0.811) \\
+2D, order 4, \texttt{extrap} & \texttt{gaussian} ($g=0$) & 160 & 104 (0.781) & 104 (0.781) & 104 (0.781) \\ \hline
+\end{tabular}
+\end{center}
+With smooth lifts (modified Helmholtz, $\alpha=5$, order 4, \texttt{extrap}): 1D \texttt{agmres} 83 iterations (rate 0.709), \texttt{agmresLift} 32 (Poisson lift, 0.811)
+and 58 ($\gamma$ lift, 0.753); 2D \texttt{agmres} 79 (0.746), \texttt{agmresLift} 38 (Poisson, 0.798) and 59 ($\gamma$, 0.785).
+With coarse-grid eigenvectors (1D, order 4): \texttt{agmres} and \texttt{agmresLift} both take 85 iterations (\texttt{cbc}) and 83 (\texttt{extrap}).
+All converge to the direct solution ($|u-U_{\rm ref}|\le2\times10^{-8}$).
+
+\begin{enumerate}
+  \item \textbf{AGMRES does not need a fix for inhomogeneous boundary conditions}: with the zero lift the iterations are identical (same counts and rates to three digits)
+    for every discretization (order 2, order 4 with \texttt{cbc}, \texttt{cbc1} and \texttt{extrap}), in 1D and 2D, and with approximate (coarse-grid) eigenvectors.
+    The zero lift changes only the boundary and ghost values, which the boundary-condition step overwrites, so the Krylov iterations are the same.
+  \item \textbf{AGMRES matches deflation with the exact left eigenvectors} in every case (the same iteration counts), and the inhomogeneous data ($g\ne0$, or $f\ne0$ in the
+    CBC rows) do not slow it down compared with the $g=0$ problems.
+  \item \textbf{A smooth lift gives AGMRES a head start} (32--59 instead of 79--83 iterations at $\alpha=5$), because the lift already approximates the solution and the
+    remainder's right-hand side is smaller; the asymptotic rate is similar or slightly larger. For Helmholtz at high frequency this head start is expected to shrink.
+  \item In 1D, plain GMRES takes about $N$ iterations (the size of the problem), so the 2D results are the more informative.
+\end{enumerate}
+
+% ------------------------------------------------------------------------------------------
+\section{Summary and recommendations}\label{sec:recommendations}
+
+This section collects the recommended approaches for direct eigenvector deflation (DEVD) with inhomogeneous boundary conditions,
+based on the results in the rest of this document. The deciding property is whether the reduced operator $A_r$ (boundary and ghost
+points eliminated) is symmetric, so that its right eigenvectors are orthogonal and equal to the left eigenvectors.
+
+\subsection{Which case applies}
+\begin{center}\small
+\begin{tabular}{|l|c|l|}
+\hline
+discretization (testbed, Cartesian grids) & $\|A_r-A_r^T\|/\|A_r\|$ & case \\ \hline
+order 2, Dirichlet (ghost not used by the interior) & 0 & 1: symmetric \\
+order 4, CBC1 and CBC2 (\texttt{cbc})                             & $10^{-19}$ (round-off) & 1: symmetric \\
+order 4, CBC1, extrapolated 2nd ghost line (\texttt{cbc1}) & $5.9\times10^{-3}$ & 2: nearly symmetric \\
+order 4, extrapolation of both ghost lines (\texttt{extrap})       & $0.18$ & 2: non-symmetric \\ \hline
+curvilinear or overset grids (any boundary conditions)            & $O(h^p)$-type & 2: nearly symmetric \\ \hline
+\end{tabular}
+\end{center}
+Also in case 2: eigenvectors that are only approximate (from a coarser grid, a different boundary treatment, or accurate only to truncation
+error, as on overset grids), and eigenvectors computed with one boundary treatment (for example \texttt{genEigs} with \texttt{-bcApproach=extrap})
+but used with another (for example CBCs in the wave solver).
+
+\subsection{What always holds}
+\begin{itemize}
+  \item \textbf{Plain DEVD} (deflate $f$ only, Algorithm~\ref{alg:waveHoltzDeflation}) is no faster than no deflation when the boundary rows carry data:
+    $g\ne0$, or, with CBCs, $f$ and $\Delta f$ non-zero at the boundary. Deflating the iterate as well converges at the deflated rate but to an $O(1)$ wrong answer.
+  \item \textbf{Remove the boundary data with a lift} $U_g$ that satisfies all the boundary and ghost rows exactly (with their data), then deflate the remainder.
+    Any such lift gives an exact remainder problem with homogeneous rows; the lift need not be accurate, definite or global.
+  \item \textbf{AGMRES} (augmented GMRES) needs no fix, works with approximate eigenvectors and converges to round-off; its cost is $AW$ (one wave solve per vector,
+    or fewer with grouped $AW$). It converges at the same rate with and without a lift, in every case tested (Section~\ref{sec:agmresLift}).
+  \item \textbf{Repeated eigenvalues}: orthonormalize the eigenvectors within each cluster and deflate complete clusters (Section~\ref{sec:phase3}).
+\end{itemize}
+
+\subsection{Case 1: symmetric operator with orthogonal (exact discrete) eigenvectors}
+\begin{enumerate}
+  \item \textbf{Lift}: the zero-interior lift, $U_g=0$ at interior points with the boundary and ghost values from the rows with the true data
+    (the $\text{BC}(0)$ of cgwh). It costs one boundary-condition application and one operator evaluation. With it, DEVD with the right eigenvectors is exact
+    (the same as elimination and as the left eigenvectors) and converges at the deflated rate, to round-off.
+  \item \textbf{Iteration}: deflate the forcing of the remainder; deflating the iterate is not needed.
+  \item \textbf{Approximate eigenvectors} (for example from a coarser grid): either deflate the iterate as well (deflated rate, error set by the eigenvector accuracy),
+    or use the consistent deflation $f_D=f-A_h\sum_mc_m\phi_m$ (\texttt{-deflateOp}; exact answer but no speed-up), or AGMRES (both).
+  \item Smoother lifts (compatible, Poisson, $\gamma$) are also exact here; they only add a head start.
+\end{enumerate}
+
+\subsection{Case 2: nearly symmetric or non-symmetric operator (overset grids), right eigenvectors only}
+Deflating with right eigenvectors then gives coefficients that are accurate only to truncation level, and the error is largest for forcing near the boundary,
+where the left and right eigenvectors differ.
+\begin{enumerate}
+  \item \textbf{For accuracy to round-off}: AGMRES.
+  \item \textbf{For a cheap, truncation-accurate DEVD}: a \textsl{smooth} lift plus deflation of both the forcing and the iterate (\texttt{devdLiftIt},
+    Section~\ref{sec:liftIt}). This converges at the deflated rate, and the error of the answer converges at the order of the scheme.
+    \begin{itemize}
+      \item \textbf{Best lift: a local Helmholtz lift} (Section~\ref{sec:localLift}): for each boundary with data, solve the true equation in a thin layer next to it
+        (about a quarter wavelength, or the boundary-fitted grid if it is thin) with $U=0$ at the inner edge, by a sparse direct solve, and extend by zero.
+        It makes the remainder forcing exactly zero next to the boundary. Keep the layer thin enough that the local problem is definite (or at least has no
+        eigenvalue near zero; drop such modes otherwise), and end it before the overset interpolation points and their donors.
+      \item Alternatives: the $\gamma$ lift (one global variable-coefficient solve, definite for layers up to about $0.45\lambda$) or the shifted Poisson chain
+        ($s$ of order $\omega^2$). The unshifted Poisson chain blows up at high frequency.
+      \item \textbf{Do not use the zero lift} here: its remainder forcing sits next to the boundary, and the error stays $O(10^{-2})$--$O(1)$ under grid refinement.
+    \end{itemize}
+  \item \textbf{If the boundary data are zero and the forcing is negligible near the boundary}, no lift is needed: deflating the forcing and the iterate (\texttt{devdIt})
+    is fast and accurate to the truncation error. This is the behaviour seen with DEVD in cgWave on overset grids.
+  \item Without deflation of the iterate, DEVD with right eigenvectors drops quickly to about the level of the coefficient error and then continues at the
+    undeflated rate; this is useful only for loose tolerances.
+\end{enumerate}
+
+\subsection{Extrapolation versus CBCs for the second ghost line (order 4)}
+The recommendations do change:
+\begin{itemize}
+  \item \textbf{True CBCs (CBC1 and CBC2)}: on Cartesian grids the reduced operator is symmetric (case 1), so the zero-interior lift is exact. The CBC rows carry
+    data ($f+\omega^2g$, $\Delta f+\dots$), so a lift is needed even when $g=0$ if $f$ is not small at the boundary; the zero-interior lift handles this automatically.
+  \item \textbf{CBC1 with extrapolation of the second ghost line} (\texttt{cbc1}): mildly non-symmetric (case 2). The zero lift is no longer exact, but the
+    right-eigenvector errors are 10--100 times smaller than with full extrapolation. Left eigenvectors and AGMRES remain exact; smooth lifts work well (Section~\ref{sec:cbc1}).
+  \item \textbf{Extrapolation of both ghost lines} (\texttt{extrap}): strongly non-symmetric (case 2); the extrapolated rows carry no data, so only $g$ needs lifting,
+    but a smooth lift and deflation of the iterate are needed for accurate DEVD.
+  \item On curvilinear and overset grids the operator is non-symmetric whichever ghost treatment is used, so case 2 applies; CBCs are still preferable,
+    since they make the operator closer to symmetric.
+  \item The eigenvectors should be computed with the same boundary treatment as the wave solver; otherwise they are only approximate (case 2) even on a Cartesian grid.
+\end{itemize}
+
+\subsection{When does eliminating the boundary and ghost points work?}\label{sec:whenElimWorks}
+
+Eliminating the boundary and ghost points (Appendix~\ref{sec:eliminate}) always handles the boundary data correctly; whether deflation
+\textsl{then works} depends only on whether the eliminated (reduced) operator $A_r$ is symmetric, so that its right eigenvectors are orthogonal.
+
+\paragraph{What elimination does.} It moves all the boundary data into the interior forcing, $\fv_{\rm eff}=\fv_I-A_{IB}A_{BB}^{-1}\Gv$, including $g$ and,
+with CBCs, the $f$ and $\Delta f$ data in the ghost rows. It is algebraically the same as the zero-interior lift. The reduced problem $A_rU_I=\fv_{\rm eff}$ is exact,
+so plain deflation on it always converges to the right answer; the only question is how fast.
+
+\paragraph{It works (exact, at the deflated rate) when $A_r$ is symmetric and the eigenvectors are its exact discrete eigenvectors:}
+\begin{itemize}
+  \item order 2 on Cartesian grids;
+  \item order 4 with true CBCs (CBC1 and CBC2) on Cartesian grids, in 1D and 2D ($\|A_r-A_r^T\|/\|A_r\|\approx10^{-19}$).
+\end{itemize}
+Then projecting with the right eigenvectors is the same as projecting with the left ones, and elimination gives coefficients exact to round-off.
+In 2D, repeated eigenvalues need the eigenvectors orthonormalized within each cluster (without this even the symmetric case failed, with coefficient error
+$2\times10^{-2}$); in 1D the eigenvalues are distinct, so this does not arise.
+
+\paragraph{It does not work when $A_r$ is non-symmetric, or the eigenvectors are approximate:}
+\begin{itemize}
+  \item order 4 with CBC1 and the second ghost line extrapolated (\texttt{cbc1}, asymmetry $6\times10^{-3}$): coefficient errors $2\times10^{-3}$--$9\times10^{-3}$;
+  \item order 4 with both ghost lines extrapolated (\texttt{extrap}, asymmetry $0.18$): coefficient errors $0.04$--$0.14$;
+  \item curvilinear or overset grids (whatever the ghost treatment);
+  \item eigenvectors from a coarser grid, or computed with a different boundary treatment from the solver.
+\end{itemize}
+The reason is that $\fv_{\rm eff}$ differs from $\fv$ only in the rows next to the boundary, which is exactly where the left and right eigenvectors differ most,
+so the deflation coefficients are wrong at truncation level or worse. The residual drops quickly to that level and then decreases at the \textsl{undeflated} rate.
+Adding deflation of the iterate makes it fast but leaves an $O(1)$ error ($0.25$ in 1D, order 4, \texttt{extrap}) that does not decrease with grid refinement.
+
+\paragraph{When it is fine even with a non-symmetric operator.} When $g=0$ and $f$ is negligible near the boundary (the \texttt{gaussian} problem):
+then $\fv_{\rm eff}\approx\fv$, nothing is near the boundary, the coefficient error is a small truncation-level floor ($10^{-7}$--$10^{-6}$), and deflation of the
+iterate gives truncation accuracy.
+
+\paragraph{What to use instead in the non-symmetric case.}
+\begin{itemize}
+  \item Left eigenvectors of $A_r$ with elimination (\texttt{devdLeft}): exact, but usually not available.
+  \item A smooth lift (local Helmholtz, $\gamma$ or Poisson) plus deflation of the forcing and the iterate (\texttt{devdLiftIt}): fast and truncation-accurate.
+  \item AGMRES: elimination makes no difference to it (identical iterations, Section~\ref{sec:agmresLift}).
+\end{itemize}
+If $A_r$ can be symmetrized by a diagonal weight (an SBP-type mass matrix, as in the deflation paper), deflating in that weighted inner product
+restores the orthogonality, and elimination works again.
+
+\paragraph{1D results} (damped Jacobi, $N=20$, $N_D=4$, \texttt{trig} with $g\ne0$; iterations, coefficient error):
+\begin{center}\small
+\begin{tabular}{|l|c|r|r|r|}
+\hline
+discretization & asymmetry of $A_r$ & no deflation & \texttt{elim} & \texttt{devdLeft} \\ \hline
+order 2                      & 0                  & 2202 & 93 ($5\times10^{-15}$)   & 94 ($5\times10^{-15}$) \\
+order 4, \texttt{cbc}        & $10^{-19}$         & 2690 & 111 ($3\times10^{-14}$)  & 112 ($3\times10^{-14}$) \\
+order 4, \texttt{cbc1}       & $6\times10^{-3}$   & 2711 & 2113 ($8.8\times10^{-3}$) & 112 ($8\times10^{-15}$) \\
+order 4, \texttt{extrap}     & $0.18$             & 2601 & 2426 ($0.14$)            & 108 ($3\times10^{-15}$) \\ \hline
+\end{tabular}
+\end{center}
+
+
+% ------------------------------------------------------------------------------------------
+\section{Status and future work}\label{sec:status}
+
+\paragraph{Done.} 1D and the 2D unit square, orders 2 and 4 with three ghost-point treatments, Poisson and modified Helmholtz equations (damped Jacobi, GMRES,
+AGMRES), approximate eigenvectors, and the lifts of Section~\ref{sec:liftsTheory}, including the Helmholtz lift tests with direct solves.
+
+\paragraph{Future work.}
+\begin{itemize}
+  \item \textbf{A Helmholtz/WaveHoltz version} (1D and 2D, $S$ the WaveHoltz filter computed by time stepping). The troublesome modes are then near $\omega$ rather than
+    the lowest ones, and the shifted Poisson lifts, the $\gamma$ lift and the local lifts can be tested with the actual iteration.
+  \item \textbf{Lifts}: a higher-order vanishing of $\eta$ or a smoother, wider ramp for the $\gamma$ lift; multigrid (a few cycles) for loose lift solves.
+  \item \textbf{A non-symmetric geometry}: a curvilinear mapping, to mimic overset grids more closely than the extrapolated ghost rows.
+  \item \textbf{cgWave}: implement the zero-interior lift (case 1) and the local Helmholtz lift with deflation of the iterate (case 2), Section~\ref{sec:recommendations}.
+\end{itemize}
+
+\paragraph{Caveat.} For Poisson the slow modes are the lowest ones, and deflating a few of them improves the rate by a modest, $h$-dependent amount,
+unlike the effect near resonance in WaveHoltz. The boundary-data mechanics are the same, which is what the testbed isolates.
+
+% ------------------------------------------------------------------------------------------
+\begin{thebibliography}{9}
+\bibitem{WaveHoltz2020} D.~Appel\"o, F.~Garcia and O.~Runborg, WaveHoltz: Iterative solution of the Helmholtz equation via the wave equation,
+  SIAM J. Sci. Comput. 42 (4) (2020) A1950--A1983.
+\bibitem{OverHoltz2026} D.~Appel\"o, J.~W.~Banks, W.~D.~Henshaw and D.~W.~Schwendeman, An $O(N)$ Helmholtz solver using WaveHoltz and overset grids,
+  SIAM J. Sci. Comput. 48 (3) (2026) A1367--A1398.
+\bibitem{EigenWave2026} D.~Appel\"o, J.~W.~Banks, W.~D.~Henshaw, N.~Le and D.~W.~Schwendeman, EigenWave: An optimal $O(N)$ method for computing eigenvalues
+  and eigenvectors by time-filtering the wave equation, J. Comput. Phys. 555 (2026) 114758.
+\bibitem{DeflationArXiv2026} D.~Appel\"o, W.~D.~Henshaw and Z.~Peng, Numerical study of eigenvector deflation to accelerate the WaveHoltz method, arXiv (2026).
+\bibitem{SaadDeflatedCG2000} Y.~Saad, M.~Yeung, J.~Erhel and F.~Guyomarc'h, A deflated version of the conjugate gradient algorithm,
+  SIAM J. Sci. Comput. 21 (5) (2000) 1909--1926.
+\bibitem{BaglamaReichel2007} J.~Baglama and L.~Reichel, Augmented GMRES-type methods, Numer. Linear Algebra Appl. 14 (2007) 337--350.
+\bibitem{AmritkarRecycledBiCGStab2015} A.~Amritkar, E.~de~Sturler, K.~\'{S}wirydowicz, D.~Tafti and K.~Ahuja, Recycling Krylov subspaces for CFD applications
+  and a new hybrid recycling solver, J. Comput. Phys. 303 (2015) 222--237.
+\end{thebibliography}
+
+% ------------------------------------------------------------------------------------------
+\appendix
+
+% ------------------------------------------------------------------------------------------
+\section{Eliminated boundary and ghost points}\label{sec:eliminate}
+
+It has been observed that deflation works as is if the boundary and ghost points are explicitly eliminated,
+so that the iteration acts only on the interior points.
+Split the unknowns into interior points $I$ and boundary-plus-ghost points $B$:
+\begin{align}
+   A_{II}\Uv_I + A_{IB}\Uv_B = \fv_I , \qquad A_{BI}\Uv_I + A_{BB}\Uv_B = \Gv ,
+\end{align}
+where $\Gv$ holds $g$ and the CBC data. Eliminating $\Uv_B$ gives
+\begin{align}
+   \big(A_{II} - A_{IB}A_{BB}^{-1}A_{BI}\big)\Uv_I = \fv_I - A_{IB}A_{BB}^{-1}\Gv \equiv \fv_{\rm eff} .
+\end{align}
+The boundary data moves into the modified forcing $\fv_{\rm eff}$, and deflating $\fv_{\rm eff}$ is correct. This is the same as
+\begin{itemize}
+  \item Fix 2 with the zero-interior lift: $U_g=0$ in the interior and $A_{BB}\Uv_{B,g}=\Gv$ give $\tilde{\fv} = \fv_I - A_{IB}\Uv_{B,g} = \fv_{\rm eff}$;
+  \item Fix 1 in exact form: the extended left eigenvectors $[\psiv_I;\ \psiv_B]$, with $\psiv_I$ a left eigenvector of the reduced operator and $\psiv_B=-A_{BB}^{-T}A_{IB}^T\psiv_I$ (left eigenvectors of the pencil $(A,\ \text{diag}(I,0))$, since the boundary rows have no eigenvalue term),
+    so $\psiv^T[\fv_I;\ \Gv] = \psiv_I^T\fv_{\rm eff}$.
+\end{itemize}
+In cgWave the same effect can be had without elimination: apply the boundary conditions with the true data to a zero grid function
+(this is $\text{BC}(0)$, the zero-interior lift of Section~\ref{sec:eigenExpansions}), form $\tilde f = f - L_hU_g$ at the interior points, and iterate with
+homogeneous boundary and CBC data (Section~\ref{sec:fixes}).
+
+\paragraph{Caveat.} Deflation with right eigenvectors is exact only if the reduced operator is symmetric. In the testbed this holds at order 2 and at order 4 with
+CBCs on Cartesian grids, but not at order 4 with extrapolated ghost lines (\texttt{extrap}, \texttt{cbc1}), nor on curvilinear or overset grids; there left eigenvectors are
+needed for exact coefficients (Section~\ref{sec:whenElimWorks}).
+
+\paragraph{In the testbed} elimination is the method \texttt{elim}: the iterations act on the interior unknowns of the reduced system with forcing $\fv_{\rm eff}$.
+Damped Jacobi on the reduced system uses the same constant diagonal as the full-system Jacobi, so the iteration operators on the interior are the same.
+With plain DEVD, \texttt{elim} gives the same deflation coefficients and solution as \texttt{devdLift} with the zero lift and as \texttt{devdLeft} when $A_r$ is symmetric
+(Sections~\ref{sec:phase1} and~\ref{sec:phase2}).
+
+\end{document}

@@ -1,0 +1,2 @@
+% o4CbcAlpha5Poisson: -N=20 -numDeflate=4 -order=4 -bcApproach=cbc -alpha=5 -lift=poisson -methods=devdLift
+devdLift  its=69 errRef=2.868e-10 cErr=1.066e-13

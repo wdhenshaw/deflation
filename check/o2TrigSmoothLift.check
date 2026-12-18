@@ -1,0 +1,2 @@
+% o2TrigSmoothLift: -N=20 -numDeflate=4 -lift=smooth -methods=devdLift
+devdLift  its=83 errRef=2.334e-10 cErr=1.565e-14

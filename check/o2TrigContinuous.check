@@ -1,0 +1,4 @@
+% o2TrigContinuous: -N=20 -numDeflate=4 -eigType=continuous -methods=devd,devdLeft,devdIt
+devd      its=2227 errRef=4.735e-03 cErr=5.598e-01
+devdLeft  its=94 errRef=1.259e-02 cErr=4.538e-03
+devdIt    its=94 errRef=9.749e-01 cErr=5.598e-01

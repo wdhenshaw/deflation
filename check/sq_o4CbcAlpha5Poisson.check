@@ -1,0 +1,3 @@
+% sq_o4CbcAlpha5Poisson: -nd=2 -N=20 -numDeflate=4 -order=4 -bcApproach=cbc -alpha=5 -lift=poisson -methods=devdLeft,devdLift
+devdLeft  its=429 errRef=4.303e-09 cErr=1.749e-15
+devdLift  its=331 errRef=4.162e-09 cErr=1.318e-14

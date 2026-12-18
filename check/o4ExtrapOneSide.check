@@ -1,0 +1,4 @@
+% o4ExtrapOneSide: -N=20 -numDeflate=4 -order=4 -bcApproach=extrap -problem=oneSide -lift=compatible -methods=devd,devdLift,devdLiftIt
+devd      its=2521 errRef=3.531e-08 cErr=4.218e-01
+devdLift  its=1821 errRef=3.545e-08 cErr=2.160e-02
+devdLiftIt its=106 errRef=4.035e-02 cErr=2.160e-02
