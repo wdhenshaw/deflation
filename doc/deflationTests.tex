@@ -368,6 +368,38 @@ independent, so approximate eigenvectors work, and the methods converge to the d
 \label{alg:agmres}
 \end{algorithm}
 
+\paragraph{The matrix-vector product.} GMRES and AGMRES need the action of $I-S$ on a Krylov vector, and the right-hand side $\bv=\Pi(0)$
+(Algorithm~\ref{alg:matvec}). Krylov vectors are linear combinations of earlier vectors and do not satisfy the boundary rows, so the homogeneous boundary
+conditions are applied first (line 3): then $Sv$ depends only on the interior values of $v$ (the boundary and ghost columns of $S$ are zero), and the boundary and
+ghost entries of the Krylov vectors play no role. In WaveHoltz the same structure holds, with the Jacobi step replaced by a wave solve with zero forcing and homogeneous
+boundary conditions followed by the time filter. The boundary-condition application on line 3 is an extra cost per product; with explicit time stepping in cgWave,
+where boundary conditions and interpolation can be 30\% or more of the cost, it should be counted. In the testbed the product is computed as
+$v-(\Pi(v)-\bv)$, which is the same, since $\Pi(v)-\Pi(0)=Sv$ for the affine map $\Pi$.
+
+\begin{algorithm}[htb]
+\small
+\caption{Right-hand side and matrix-vector product for GMRES and AGMRES on $(I-S)v=\bv$ (damped Jacobi version).}
+\begin{algorithmic}[1]
+  \Function{MatVec}{$v$} \Comment returns $(I-S)v$ for a Krylov vector $v$
+    \State $w = v$
+    \State $w = \text{BC}(w,0)$ \Comment homogeneous boundary and ghost rows: $w_B=-A_{BB}^{-1}A_{BI}w_I$
+    \State $w_I = w_I - \omega_J D^{-1}A_Iw$ \Comment Jacobi step with zero forcing (a wave solve and filter in WaveHoltz)
+    \State $w = \text{BC}(w,0)$ \Comment $w=Sv$
+    \State \Return $v-w$
+  \EndFunction
+  \Statex
+  \Function{RightHandSide}{$f_D$, $\tilde{\Gv}$} \Comment returns $\bv=\Pi(0)$
+    \State $w = \text{BC}(0,\tilde{\Gv})$ \Comment true boundary data (zero for a lifted remainder problem)
+    \State $w_I = w_I + \omega_J D^{-1}(f_D - A_Iw)$ \Comment Jacobi step with the (deflated) forcing
+    \State $w = \text{BC}(w,\tilde{\Gv})$
+    \State \Return $w$
+  \EndFunction
+  \Statex
+  \State Solve $(I-S)v=\bv$ with GMRES or AGMRES using \textsc{MatVec}; then $v = \text{BC}(v,\tilde{\Gv})$ and inflate as in Algorithm~\ref{alg:testbedDeflation}.
+\end{algorithmic}
+\label{alg:matvec}
+\end{algorithm}
+
 \subsection{What determines the rate and the accuracy}
 \begin{center}\small
 \begin{tabular}{|p{3.4cm}|p{6.2cm}|p{5cm}|}
